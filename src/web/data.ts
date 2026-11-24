@@ -15,6 +15,8 @@ export interface SubPatch {
     source: "agent";
   }[];
   rewrites?: ResolvedRewriteBlock[];
+  /** Read-only placeholder group: files listed for completeness, not reviewed. */
+  referenceFiles?: { file: string; add: number; del: number }[];
 }
 
 export interface DataOptions {

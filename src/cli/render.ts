@@ -17,6 +17,8 @@ export interface SubPatch {
   diff: string;
   draftComments: AgentDraftComment[];
   rewrites?: ResolvedRewriteBlock[];
+  /** Read-only placeholder group: files listed for completeness, not reviewed. */
+  referenceFiles?: { file: string; add: number; del: number }[];
 }
 
 type SubPatchMeta = Partial<Omit<SubPatch, "diff">>;
@@ -331,5 +333,32 @@ export async function parseSubPatchesFromDir(dir: string): Promise<SubPatch[]> {
       diff: diff.trim(),
     });
   }
+
+  // T24: read-only placeholder group for generic/large files (lock, editor
+  // config) that are intentionally not included in review.diff. Appended at
+  // the bottom so the reviewer still sees every submitted file, without
+  // diff rendering or review/comment affordances. See design.md T24.
+  await appendReferenceGroup(patches, dir);
+
   return patches;
+}
+
+async function appendReferenceGroup(patches: SubPatch[], dir: string): Promise<void> {
+  let referenceFiles: { file: string; add: number; del: number }[] = [];
+  try {
+    const raw = await readFile(resolve(dir, "ignored.json"), "utf-8");
+    const parsed = JSON.parse(raw) as { file: string; add: number; del: number }[];
+    referenceFiles = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return; // no ignored.json — nothing to append
+  }
+  if (referenceFiles.length === 0) return;
+
+  patches.push({
+    index: patches.length,
+    description: "通用文件（仅展示，不评审）",
+    diff: "",
+    draftComments: [],
+    referenceFiles,
+  });
 }

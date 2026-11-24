@@ -12,7 +12,7 @@
 // expectedAdd / expectedDel / actualAdd / actualDel / match。match=false 时退出码 1。
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 // ---------------------------------------------------------------------------
 // 固定跳过规则：通用的大文件 / 编辑器配置——体积大、对评审无信息量，不进 review.diff
@@ -62,6 +62,8 @@ if (!args[0] || args[0] === "-o") fail("用法: node to-diff.mjs <data-dir> [-o 
 const dataDir = resolve(args[0]);
 const outIdx = args.indexOf("-o");
 const outFile = outIdx > 0 ? resolve(args[outIdx + 1]) : null;
+// ignored.json 与 review.diff 同目录（skill 流程把两者一并拷入 output/ 供 render 读取）。
+const ignoredOutFile = outFile ? join(dirname(outFile), "ignored.json") : null;
 
 // 1. 合并 manifest 分页（按页码升序，fileName 去重）
 const manifestFiles = readdirSync(dataDir)
@@ -88,6 +90,7 @@ if (entries.length === 0) fail("合并后的 dataList 为空（MR 无变更文�
 const out = [];
 const skipped = [];
 const ignored = [];
+const ignoredMeta = [];
 let expectedAdd = 0;
 let expectedDel = 0;
 let actualAdd = 0;
@@ -98,8 +101,15 @@ for (let i = 0; i < entries.length; i++) {
 
   // 固定跳过：通用大文件 / 编辑器配置（lock、.vscode 等）——体积大、无评审价值，
   // 不进 review.diff。保留原 index，保证 diffs/<i>.json 命名与 manifest 顺序一致。
+  // 不"凭空丢弃"：把 { file, add, del } 记入 ignoredMeta，最终落盘 ignored.json，
+  // 由 render 在评审界面底部展示为"仅展示·不评审"的占位组（见 design.md T24）。
   if (isIgnoredFile(e.fileName)) {
     ignored.push(e.fileName);
+    ignoredMeta.push({
+      file: e.fileName,
+      add: e.addLines ?? 0,
+      del: e.delLines ?? 0,
+    });
     continue;
   }
 
@@ -193,12 +203,18 @@ for (let i = 0; i < entries.length; i++) {
   }
 }
 
-if (outFile) writeFileSync(outFile, out.join("\n") + "\n");
+if (outFile) {
+  writeFileSync(outFile, out.join("\n") + "\n");
+  // 只读占位组清单：忽略文件信息独立落盘，供 render 在评审界面底部展示。
+  // 无忽略文件时也落盘（空数组），保证 render 读取逻辑简单一致。
+  writeFileSync(ignoredOutFile, JSON.stringify(ignoredMeta, null, 2) + "\n");
+}
 
 const summary = {
   files: entries.length,
   skipped,
   ignored,
+  ignoredOutFile: ignoredOutFile ? resolve(ignoredOutFile) : null,
   expectedAdd,
   expectedDel,
   actualAdd,

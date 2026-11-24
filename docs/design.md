@@ -52,7 +52,7 @@ to-diff 转换（实测 440/440 行对账通过）：
 
 要点：`pageSize` 默认 10 按分页循环取全量；`codeLineExceed=true`（超限截断）的文件跳过并提示人工评审；空 MR 报错停止。
 
-**通用大文件跳过**：`to-diff.mjs` 内置固定跳过规则（`pnpm-lock.yaml` 等 lock 文件、`.vscode/*`、`.idea/*` 等编辑器配置），体积大、无评审价值，不进 review.diff、不做 AI 分析，摘要计入 `ignored`。
+**通用大文件（只读占位组）**：`to-diff.mjs` 内置固定跳过规则（`pnpm-lock.yaml` 等 lock 文件、`.vscode/*`、`.idea/*` 等编辑器配置），体积大、无评审价值，**不进 review.diff、不做 AI 分析**（省 `merge_file_diff` 请求，不进索引）。但它不再被"凭空丢弃"：`to-diff.mjs` 把这些文件的 `{ file, add, del }` 信息单独落盘为 `ignored.json`；skill 流程把该清单拷入 `output/`；`render` 读取后在子补丁列表**最底部**追加一个"仅展示·不评审"的占位组。评审界面以**文件占位条目（文件名 + 变更行数）**展示该组，不渲染 diff、不提供评论/评审入口，保证用户提交的文件在界面上一一可对账（T24）。
 
 **SDD 规范文件保留但跳过 AI 评论**：SDD 数字员工产生的过程文档（`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*`）属配置文件，**照常拉 diff、出现在评审页面**，但 skill 指令要求不对其生成 `draftComments`（见 SKILL.md §4）。
 
@@ -60,7 +60,8 @@ to-diff 转换（实测 440/440 行对账通过）：
 
 - `index` 输出 `## <file>` + `[index] +/- L<lineNo>: <content>` 编号清单；切分规则见 `skills/codefree-review-helper/references/split.md`（`deps-first` 默认、每组中文 description、draftComments 锚定同组 change）；
 - `split` 自带组合验证（子 patch 按序应用 == 原 diff），失败修正 split.json 重试 ≤2 次；
-- `render` 启动本地 HTTP 服务渲染评审界面（依赖 `dist/web` 产物，需先 `npm run build`）。
+- `render` 启动本地 HTTP 服务渲染评审界面（依赖 `dist/web` 产物，需先 `npm run build`）；
+- **只读占位组（T24）**：`render` 读取 `output/ignored.json`（`[{ file, add, del }]`），在子补丁列表末尾追加一个描述为"通用文件（仅展示，不评审）"的占位组（`SubPatch.referenceFiles` 标记，diff 为空）。UI 识别该组后按文件占位列表渲染，禁用评论/评审入口；不参与评论计数与提交。
 
 ### 3.4 提交交接（agent 与用户之间的可靠通道）
 
@@ -97,7 +98,7 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 
 ### 3.6 安全边界（硬性）
 
-- 写操作（发评论）仅限用户在会话中明确指定的 MR；默认仅 `fzp-next` 可写，其他仓库写操作须用户单次授权；
+- 写操作（发评论）仅限用户在会话中明确指定的 MR；
 - 不创建/合并/关闭 MR，不推送代码，不修改仓库内容。
 
 ## 4. 实测关键结论（研发云 MCP，fzp-next MR 1735339，2026-11-17/18）
@@ -130,12 +131,8 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 
 ## 7. npm 发布
 
-包名 `codefree-review-helper`（首发 `1.0.0`，2026-11-19 代码侧完成）。
+包名 `codefree-review-helper`。
 
-- **保底流程**（npm 无预创建占位包入口，实测确认）：
-  1. 本地 `npm login` + `npm publish` 首发 1.0.0（不带 `--provenance`，本地无 OIDC）；
-  2. npmjs.com 包 Settings → Trusted Publisher → GitHub Actions：`kevinzhao2233` / `reviewdeck`（fork 仓库名，未改名） / `publish.yml`，勾选**允许 `npm publish`**（新建配置默认仅 stage publish）；⚠️ 配置后 **2 天内**须完成一次成功 CI 发布，否则过期重建；
-  3. 后续版本：bump `package.json` + `package-lock.json` → release checks（`npm test` / `npm run build` / `npm run pack:dry-run`）→ commit → push 到 `codefree` 分支（`main` 已归档不演进）→ 打 tag `v*` → Actions 以 Trusted Publishing（OIDC，无 NPM_TOKEN）发布并自动带 provenance；
 - `publish.yml` 幂等：发布前 `npm view` 检查版本，已存在则跳过；
 - `repository.url` 必须与 GitHub 仓库完全一致；
 - 旧上游 npm 包不做任何操作（不 deprecate/unpublish）。
@@ -170,8 +167,9 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 | T21  | SKILL.md 补组级 rewrites 实验特性引用 + version 对齐 1.0.2                                                                            | 3b6a5fb           | ✅        |
 | T22  | diff 落盘改 save-raw.mjs 透传+校验（杜绝 LLM 转录慢/错；SKILL §3 + design 回填）                                                      | 53a1395           | ✅        |
 | T23  | v1.1.0：通用大文件跳过（to-diff）+ SDD 固定文件保留但跳过 AI 评论 + 侧栏可拖宽（≤720px）+ 去掉提交按钮下文案 + Logo（favicon + 侧栏） | TBD               | 待验收    |
+| T24  | v1.1.0：通用大文件改为"只读占位组"——ignored 清单落盘（ignored.json）+ render 底部占位组 + UI 占位渲染（文件名+行数，不评审）          | TBD               | 待验收    |
 
-质量基线：`vp test` 7 文件 87 用例全绿；lint 全链通过（vp check + knip + depcruise 51 modules 无违规）；`pack:dry-run` 包内容验证通过（name/version/bin/files/exports/四类产物）。
+质量基线：`vp test` 用例全绿；lint 全链通过（vp check + knip + depcruise 无违规）；`pack:dry-run` 包内容验证通过（name/version/bin/files/exports/四类产物）。
 
 ## 9. 遗留项
 

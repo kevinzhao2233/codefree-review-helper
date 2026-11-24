@@ -15,7 +15,6 @@ metadata:
 ## 0. 安全边界（最高优先级，先读这里）
 
 - **写操作仅限用户在会话中明确指定的那个 MR**；只发评论，不创建/合并/关闭 MR，不推送或修改代码。
-- 研发云仓库中默认**仅 `fzp-next` 可执行写操作**；对其他仓库发评论前，必须先获用户单次明确授权。
 - **回帖前必须向用户简报**（见 §6.3）并等确认；无确认不发送。
 - 单个失败步骤重试不超过 2 次；仍失败就停下，向用户说明失败步骤、错误信息和可选处理方式。
 - 评审目录使用一次性工作目录（如 `mktemp -d`），不要污染用户仓库。
@@ -28,7 +27,7 @@ metadata:
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | 研发云 MR 页面链接                                             | 匹配 `/code/<projId>/CodeMergeView/<mergeId>/`，提取 `mergeId`（projId 不需要），进入 §2                                                        |
 | `mergeId`（纯数字或 "mergeId=123"）                            | 直接进入 §2（repoFullName 从 `get_mr_info` 返回中取）                                                                                           |
-| 模糊描述（"帮我 review 最新的 MR"/"fzp-next 那个改登录的 MR"） | 注意：`merge_request_list` 的 status 参数只有 0/1/2，与 MR 实际状态枚举（如 7）可能失配而查不到；列出候选后让用户确认或让用户直接给链接/mergeId |
+| 模糊描述（"帮我 review 最新的 MR"/"repoName 那个改登录的 MR"） | 注意：`merge_request_list` 的 status 参数只有 0/1/2，与 MR 实际状态枚举（如 7）可能失配而查不到；列出候选后让用户确认或让用户直接给链接/mergeId |
 
 链接匹配不到 `CodeMergeView/<mergeId>` 时，请用户提供链接或 mergeId，不要猜测。
 
@@ -50,7 +49,7 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs <subcommand>
 
 1. 调 `get_mr_info(mergeId)` 校验存在性与访问权限，取标题、状态、源/目标分支。**注意**：`mergeRequestStatus` 的数值枚举与工具文档（0/1/2）实测不符（出现过 7），**不要按 0/1/2 硬解码**，向用户报告原始数值并建议以 MR 页面为准。
 2. MR 不存在或无权限：明确报错并停止，不进入取 diff。
-3. 向用户报告：MR 标题、状态（原始值）、源/目标分支、`repoFullName`（形如 `gsyw-fqzyjczxt/fzp-next`，注意 `projName` 是项目标识而非仓库名）。状态非开启时明确提醒（已合并/已关闭的 MR 仍可评审，但回帖可能受限）。
+3. 向用户报告：MR 标题、状态（原始值）、源/目标分支、`repoFullName`（形如 `projName/repoName`，注意 `projName` 是项目标识而非仓库名）。状态非开启时明确提醒（已合并/已关闭的 MR 仍可评审，但回帖可能受限）。
 
 ## 3. 获取并拼装 diff
 
@@ -96,7 +95,7 @@ EOF
 
 - 若返回 `codeLineExceed: true`：该文件 diff 超限不完整，仍正常落盘（脚本会跳过它并在摘要中列出），最后明确告知用户这些文件需人工到 MR 页面评审。
 - 空文件（`content: []`）正常落盘。
-- **通用大文件跳过**：`pnpm-lock.yaml` 等 lock 文件与 `.vscode/*`、`.idea/*` 等编辑器配置由 `to-diff.mjs` 自动跳过，**不进 review.diff、不做 AI 分析**。这类文件可不调 `merge_file_diff`（省请求），manifest 命中时直接跳过落盘。
+- **通用大文件（只读占位组）**：`pnpm-lock.yaml` 等 lock 文件与 `.vscode/*`、`.idea/*` 等编辑器配置由 `to-diff.mjs` 自动跳过，**不进 review.diff、不做 AI 分析**。这类文件可不调 `merge_file_diff`（省请求），manifest 命中时直接跳过落盘。`to-diff.mjs` 会把它们的信息（文件名+变更行数）写入 `ignored.json`（与 review.diff 同目录），`render` 在评审界面底部以"仅展示·不评审"占位组列出，保证用户提交的文件在界面上一一可对账。
 - **SDD 过程文档不在此列**：`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*` 等 SDD 规范固定文件**必须**出现在 diff 与评审页面上，只是**不做 AI 评论分析**（见 §4）。它们照常拉 diff、进 review.diff。
 
 ### 3.3 转换与对账
@@ -156,6 +155,15 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs split review.diff 
 ```
 
 `split` 自带组合验证（子 patch 按序应用 == 原 diff）。失败时按报错修正 `split.json` 重试（≤2 次）。
+
+**传递只读占位组清单**：若 `to-diff.mjs` 生成了 `ignored.json`（与 review.diff 同目录，通用大文件清单），把它拷入 `output/`，`render` 才会在评审界面底部列出这些"仅展示·不评审"文件。无 `ignored.json` 时跳过本步。
+
+```bash
+# bash
+[ -f ignored.json ] && cp ignored.json output/ignored.json
+# PowerShell
+if (Test-Path ignored.json) { Copy-Item ignored.json output/ignored.json }
+```
 
 ### 5.2 render：必须后台启动，勿前台等待
 
@@ -228,7 +236,7 @@ submission JSON 结构：
 
 | 参数           | 来源                                                                  |
 | -------------- | --------------------------------------------------------------------- |
-| `repoFullName` | `get_mr_info` 返回的 `repoFullName`（形如 `gsyw-fqzyjczxt/fzp-next`） |
+| `repoFullName` | `get_mr_info` 返回的 `repoFullName`（格式一般为 `projName/repoName`） |
 | `mergeId`      | 用户输入 / URL 解析                                                   |
 | `branchName`   | `get_mr_info` 返回的 `resourceBranchName`（源分支名）                 |
 | `commitId`     | `merge_file_changes` 该文件条目的 `currentCommitId`                   |

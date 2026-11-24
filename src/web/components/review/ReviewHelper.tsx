@@ -61,6 +61,8 @@ export interface SubPatch {
   draftComments: AgentDraftComment[];
   /** Experimental: equivalent re-expressions shown in place of the code. */
   rewrites?: ResolvedRewriteBlock[];
+  /** Read-only placeholder group: files listed for completeness, not reviewed. */
+  referenceFiles?: { file: string; add: number; del: number }[];
 }
 
 export interface ReviewHelperProps {
@@ -1321,7 +1323,7 @@ export function ReviewHelper({ patches, onSubmit }: ReviewHelperProps) {
             <h1 className="whitespace-nowrap font-[family-name:var(--font-mono)] text-[11px] font-medium tracking-[0.2em] text-muted-foreground">
               评审
               <span className="ml-2 tracking-[0.05em] text-muted-foreground/50">
-                {patches.length} 个 patch
+                {patches.filter((p) => !p.referenceFiles).length} 个 patch
               </span>
             </h1>
           </div>
@@ -1400,6 +1402,11 @@ export function ReviewHelper({ patches, onSubmit }: ReviewHelperProps) {
                   >
                     {patch.description}
                   </span>
+                  {patch.referenceFiles && (
+                    <span className="mt-1 inline-flex items-center gap-1 rounded border border-border bg-background/70 px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10px] text-muted-foreground">
+                      仅展示 · 不评审
+                    </span>
+                  )}
                   {(patch.rewrites?.length ?? 0) > 0 && (
                     <span
                       className="mt-1 mr-2 inline-flex items-center gap-1 font-[family-name:var(--font-mono)] text-[10px] text-primary/70"
@@ -1474,28 +1481,88 @@ export function ReviewHelper({ patches, onSubmit }: ReviewHelperProps) {
 
       <main className="flex-1 overflow-y-auto">
         <div className="p-6">
-          {patches[activeSub] && (
-            <SubPatchView
-              key={activeSub}
-              patch={patches[activeSub]}
-              commentEntries={activeComments}
-              draftComments={activeDraftComments}
-              diffStyle={diffStyle}
-              wrap={wrap}
-              viewedFiles={activeViewedSet}
-              onAddComment={(comment) => addComment(activeSub, comment)}
-              onDeleteComment={handleDeleteComment}
-              onSetDraftStatus={setDraftStatus}
-              onToggleViewed={(file) => toggleViewed(activeSub, file)}
-              readingMode={readingMode}
-              expandedRewrites={expandedRewrites}
-              onReadingModeChange={setReadingMode}
-              onToggleRewrite={toggleRewrite}
-              onSetRewritesExpanded={setRewritesExpanded}
-            />
+          {patches[activeSub]?.referenceFiles ? (
+            <ReferenceFilesView patch={patches[activeSub]} />
+          ) : (
+            patches[activeSub] && (
+              <SubPatchView
+                key={activeSub}
+                patch={patches[activeSub]}
+                commentEntries={activeComments}
+                draftComments={activeDraftComments}
+                diffStyle={diffStyle}
+                wrap={wrap}
+                viewedFiles={activeViewedSet}
+                onAddComment={(comment) => addComment(activeSub, comment)}
+                onDeleteComment={handleDeleteComment}
+                onSetDraftStatus={setDraftStatus}
+                onToggleViewed={(file) => toggleViewed(activeSub, file)}
+                readingMode={readingMode}
+                expandedRewrites={expandedRewrites}
+                onReadingModeChange={setReadingMode}
+                onToggleRewrite={toggleRewrite}
+                onSetRewritesExpanded={setRewritesExpanded}
+              />
+            )
           )}
         </div>
       </main>
+    </div>
+  );
+}
+
+/**
+ * Read-only placeholder group (T24): generic/large files (lock, editor config)
+ * that are intentionally not in review.diff. Shown for completeness so the
+ * reviewer still sees every submitted file, but with no diff and no review
+ * affordances.
+ */
+function ReferenceFilesView({ patch }: { patch: SubPatch }) {
+  const totalAdd = patch.referenceFiles?.reduce((n, f) => n + f.add, 0) ?? 0;
+  const totalDel = patch.referenceFiles?.reduce((n, f) => n + f.del, 0) ?? 0;
+  return (
+    <div className="flex h-full flex-col">
+      <header className="mb-4 flex items-center gap-2">
+        <div className="flex size-5 items-center justify-center rounded-full border border-border bg-card font-[family-name:var(--font-mono)] text-[10px] font-semibold text-muted-foreground">
+          {patch.index + 1}
+        </div>
+        <span className="font-[family-name:var(--font-mono)] text-xs tracking-wide text-muted-foreground">
+          {patch.description}
+        </span>
+        <span className="rounded border border-border bg-background/70 px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10px] text-muted-foreground">
+          仅展示 · 不评审
+        </span>
+      </header>
+
+      <p className="mb-4 max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
+        以下为通用/体积较大的文件（如 lock 文件、编辑器配置），不参与 AI
+        分析与评审，仅在此列出展示。
+        {totalAdd > 0 || totalDel > 0 ? ` 共 ${totalAdd} 行新增、${totalDel} 行删除。` : ""}
+        如需查看具体改动，请到 MR 页面查看。
+      </p>
+
+      <div className="overflow-hidden rounded-md border border-border">
+        <table className="w-full text-left text-[13px]">
+          <thead>
+            <tr className="border-b border-border bg-background/60 font-[family-name:var(--font-mono)] text-[11px] tracking-wide text-muted-foreground">
+              <th className="px-3 py-2 font-medium">文件</th>
+              <th className="w-24 px-3 py-2 text-right font-medium">新增</th>
+              <th className="w-24 px-3 py-2 text-right font-medium">删除</th>
+            </tr>
+          </thead>
+          <tbody>
+            {patch.referenceFiles!.map((f) => (
+              <tr key={f.file} className="border-b border-border/60 last:border-0">
+                <td className="px-3 py-2 font-[family-name:var(--font-mono)] text-[12px] text-foreground/90">
+                  {f.file}
+                </td>
+                <td className="px-3 py-2 text-right text-success">{f.add}</td>
+                <td className="px-3 py-2 text-right text-destructive">{f.del}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

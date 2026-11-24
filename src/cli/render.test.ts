@@ -144,6 +144,38 @@ describe("parseSubPatchesFromDir", () => {
       expect(result).toHaveLength(1);
     });
   });
+
+  it("appends a read-only placeholder group from ignored.json at the bottom", () => {
+    writeFileSync(join(dir, "sub1.diff"), fakeDiff("a.ts"));
+    writeFileSync(
+      join(dir, "ignored.json"),
+      JSON.stringify([
+        { file: "pnpm-lock.yaml", add: 120, del: 80 },
+        { file: ".vscode/settings.json", add: 3, del: 0 },
+      ]),
+    );
+
+    return parseSubPatchesFromDir(dir).then((result) => {
+      expect(result).toHaveLength(2);
+      const placeholder = result[1]!;
+      expect(placeholder.index).toBe(1);
+      expect(placeholder.diff).toBe("");
+      expect(placeholder.referenceFiles).toEqual([
+        { file: "pnpm-lock.yaml", add: 120, del: 80 },
+        { file: ".vscode/settings.json", add: 3, del: 0 },
+      ]);
+    });
+  });
+
+  it("does not append a placeholder group when ignored.json is absent or empty", () => {
+    writeFileSync(join(dir, "sub1.diff"), fakeDiff("a.ts"));
+    writeFileSync(join(dir, "ignored.json"), "[]");
+
+    return parseSubPatchesFromDir(dir).then((result) => {
+      expect(result).toHaveLength(1);
+      expect(result[0]!.referenceFiles).toBeUndefined();
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
