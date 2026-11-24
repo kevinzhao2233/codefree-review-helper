@@ -22,6 +22,7 @@ import {
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Logo } from "../ui/Logo";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { cn } from "../../lib/utils";
 import { countCommentFlow } from "../../comment-flow";
 import {
@@ -1514,99 +1515,77 @@ function SettingsPopover({
   diffStyle: "unified" | "split";
   onDiffStyleChange: (style: "unified" | "split") => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
-
   return (
-    <div className="relative shrink-0" ref={rootRef}>
-      <button
-        onClick={() => setOpen((o) => !o)}
-        title="视图设置"
-        aria-label="视图设置"
-        aria-expanded={open}
-        className={cn(
-          "flex size-7 items-center justify-center rounded-md border border-border transition-colors",
-          open
-            ? "bg-primary text-primary-foreground"
-            : "bg-background/70 text-muted-foreground hover:bg-surface hover:text-foreground",
-        )}
-      >
-        <Settings2 className="size-3.5" />
-      </button>
-      {open && (
-        <div className="absolute right-0 top-9 z-50 w-64 rounded-md border border-border bg-popover p-3 text-popover-foreground shadow-[0_4px_16px_oklch(0/0/0/0.4)]">
-          <div className="font-[family-name:var(--font-mono)] text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
-            视图设置
-          </div>
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={wrap}
-            onClick={() => onWrapChange(!wrap)}
-            className="mt-3.5 flex w-full cursor-pointer select-none items-center justify-between rounded text-left text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          title="视图设置"
+          aria-label="视图设置"
+          className={cn(
+            "flex size-7 items-center justify-center rounded-md border border-border transition-colors",
+            "bg-background/70 text-muted-foreground hover:bg-surface hover:text-foreground",
+            "data-[state=open]:bg-primary data-[state=open]:text-primary-foreground",
+          )}
+        >
+          <Settings2 className="size-3.5" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={8} className="w-64 p-3">
+        <div className="font-[family-name:var(--font-mono)] text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
+          视图设置
+        </div>
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={wrap}
+          onClick={() => onWrapChange(!wrap)}
+          className="mt-3.5 flex w-full cursor-pointer select-none items-center justify-between rounded text-left text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          长行自动换行
+          <span
+            className={cn(
+              "flex size-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
+              wrap
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-border bg-card hover:border-foreground/30",
+            )}
           >
-            长行自动换行
-            <span
+            {wrap && <Check className="size-3" strokeWidth={3.5} />}
+          </span>
+        </button>
+        <div className="mt-3.5 flex items-center justify-between gap-3 text-xs">
+          <span>对比视图</span>
+          <div className="inline-flex rounded-md border border-border bg-background/70 p-1">
+            <button
+              onClick={() => onDiffStyleChange("split")}
               className={cn(
-                "flex size-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors",
-                wrap
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-card hover:border-foreground/30",
+                "flex items-center gap-1.5 rounded px-3 py-1 text-[11px] transition-colors",
+                diffStyle === "split"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-surface hover:text-foreground",
               )}
+              title="左右分栏对比"
             >
-              {wrap && <Check className="size-3" strokeWidth={3.5} />}
-            </span>
-          </button>
-          <div className="mt-3.5 flex items-center justify-between gap-3 text-xs">
-            <span>对比视图</span>
-            <div className="inline-flex rounded-md border border-border bg-background/70 p-1">
-              <button
-                onClick={() => onDiffStyleChange("split")}
-                className={cn(
-                  "flex items-center gap-1.5 rounded px-3 py-1 text-[11px] transition-colors",
-                  diffStyle === "split"
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-surface hover:text-foreground",
-                )}
-                title="左右分栏对比"
-              >
-                <Columns2 className="size-3" />
-                分栏
-              </button>
-              <button
-                onClick={() => onDiffStyleChange("unified")}
-                className={cn(
-                  "flex items-center gap-1.5 rounded px-3 py-1 text-[11px] transition-colors",
-                  diffStyle === "unified"
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-surface hover:text-foreground",
-                )}
-                title="上下合并对比"
-              >
-                <Rows3 className="size-3" />
-                合并
-              </button>
-            </div>
+              <Columns2 className="size-3" />
+              分栏
+            </button>
+            <button
+              onClick={() => onDiffStyleChange("unified")}
+              className={cn(
+                "flex items-center gap-1.5 rounded px-3 py-1 text-[11px] transition-colors",
+                diffStyle === "unified"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-surface hover:text-foreground",
+              )}
+              title="上下合并对比"
+            >
+              <Rows3 className="size-3" />
+              合并
+            </button>
           </div>
         </div>
-      )}
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
