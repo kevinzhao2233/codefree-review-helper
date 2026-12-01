@@ -222,19 +222,21 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 | T22  | diff 落盘改 save-raw.mjs 透传+校验（杜绝 LLM 转录慢/错；SKILL §3 + design 回填）                                                                                                                          | 53a1395           | ✅        |
 | T23  | v1.1.0：通用大文件跳过（to-diff）+ SDD 固定文件保留但跳过 AI 评论 + 侧栏可拖宽（≤720px）+ 去掉提交按钮下文案 + Logo（favicon + 侧栏）                                                                     | TBD               | 待验收    |
 | T24  | v1.1.0：通用大文件改为"只读占位组"——ignored 清单落盘（ignored.json）+ render 底部占位组 + UI 占位渲染（文件名+行数，不评审）                                                                              | TBD               | 待验收    |
-| T25  | git 直取主路径：可行性实测（MR 1761298，§4.2 回填）+ 双路径设计（§2/§3.2 改写）                                                                                                                           | TBD               | 待评审    |
-| T26  | `scripts/check-diff.mjs`（一致性校验 + numstat 三层对账 + ignored 分流 + `--output` 生成 review.diff）+ IGNORE_GLOBS 抽共享模块 `scripts/lib/ignore-rules.mjs`（to-diff 改引，行为不变）                  | TBD               | 待做      |
-| T27  | SKILL.md §3 双路径改写：主路径（get_mr_info → manifest 落盘 → fetch → check-diff → index）+ 回退路径（现 §3.1-3.3 原样保留）+ 用户确认制降级规则（优先建议 clone 仓库内执行；回退前告知回退缺点并经确认） | TBD               | 待做      |
-| T28  | 端到端验收（T26+T27 完成后）：真实 MR 走主路径全链路（fetch → check-diff match:true → index → split → render），AC 见 §8.1                                                                                | TBD               | 待做      |
+| T25  | git 直取主路径：可行性实测（MR 1761298，§4.2 回填）+ 双路径设计（§2/§3.2 改写）                                                                                                                           | c24d87a           | ✅        |
+| T26  | `scripts/check-diff.mjs`（一致性校验 + numstat 三层对账 + ignored 分流 + `--output` 生成 review.diff）+ IGNORE_GLOBS 抽共享模块 `scripts/lib/ignore-rules.mjs`（to-diff 改引，行为不变）                  | c0a2ff4           | ✅        |
+| T27  | SKILL.md §3 双路径改写：主路径（get_mr_info → manifest 落盘 → fetch → check-diff → index）+ 回退路径（现 §3.1-3.3 原样保留）+ 用户确认制降级规则（优先建议 clone 仓库内执行；回退前告知回退缺点并经确认） | c24b234           | ✅        |
+| T28  | 端到端验收（T26+T27 完成后）：真实 MR 走主路径全链路（fetch → check-diff match:true → index → split → render），AC 见 §8.1                                                                                | TBD               | 待验收    |
 
 ### 8.1 T26-T28 验收标准（AC）
 
-- **AC-1 主路径正确性**：fzp-next MR 1761298（已合并）走主路径：check-diff `match:true`，review.diff 文件集与行数和 MCP manifest 全等（`docs/sdd-state.yaml` +18/-13、`approval.tsx` +13/-5），CLI index 49 条变更，与 MCP 路径产物语义一致；
-- **AC-2 ignored 分流**：构造含 lock 文件改动的场景（本地 fixture 仓库或真实 MR），lock 文件不出现在 review.diff，`ignored.json` 含 `{ file, add, del }`；`to-diff.mjs` 改引共享模块后回退路径行为不变（ignored 清单与改造前一致）；
-- **AC-3 不轻信**：构造 manifest 与 git 不一致的 fixture（行数错 1 / 缺文件 / 多文件），check-diff 退出码 1，stdout 摘要精确列出 `missing[]`/`extra[]`/`lineMismatch[]`（含文件名与 expected/actual）；
-- **AC-4 编码**：diff 内中文内容与中文文件名无 mojibake（`--output` 生成，UTF-8）；
-- **AC-5 降级（用户确认制）**：SKILL.md 指令含降级确认规则——非 clone 仓库场景**优先建议用户在 clone 的仓库内执行**；回退（无本地 clone / fetch 失败×2 / 一致性失败 / match=false×2）**禁止自动降级**，必须先告知回退缺点（慢：MCP 全文级返回 + LLM 转录，20 文件半小时级；大文件易失败：超限文件只能跳过转人工）**并经用户确认**；回退路径流程不回归；
-- **AC-6 质量**：`vp test` 全绿；`vp check` 通过；`knip`/`depcruise` 无新增违规；`pack:dry-run` 含 `skills/**/check-diff.mjs`、`skills/**/lib/ignore-rules.mjs`。
+- **AC-1 主路径正确性**：fzp-next MR 1761298（已合并）走主路径：check-diff `match:true`，review.diff 文件集与行数和 MCP manifest 全等（`docs/sdd-state.yaml` +18/-13、`approval.tsx` +13/-5），CLI index 49 条变更，与 MCP 路径产物语义一致；**已验**（2026-12-01）：match:true +31/-18，index 49 条，与 T25 手工 `git diff --output` 产物哈希全等；
+- **AC-2 ignored 分流**：构造含 lock 文件改动的场景（本地 fixture 仓库或真实 MR），lock 文件不出现在 review.diff，`ignored.json` 含 `{ file, add, del }`；`to-diff.mjs` 改引共享模块后回退路径行为不变（ignored 清单与改造前一致）；**已验**：fixture 仓库 `pnpm-lock.yaml`/`.vscode/settings.json` 进 ignored.json、不进 review.diff；to-diff 回归冒烟通过（files/ignored/skipped/match 行为不变）；
+- **AC-3 不轻信**：构造 manifest 与 git 不一致的 fixture（行数错 1 / 缺文件 / 多文件），check-diff 退出码 1，stdout 摘要精确列出 `missing[]`/`extra[]`/`lineMismatch[]`（含文件名与 expected/actual）；**已验**：三种篡改（lineMismatch expectedAdd 3 vs actualAdd 2、extra `src/a.txt`、missing `src/ghost.txt`）全部 exit 1 精确报错；无 manifest 时拒绝盲跑（T28 实测）；
+- **AC-4 编码**：diff 内中文内容与中文文件名无 mojibake（`--output` 生成，UTF-8）；**已验**：字节级验证 UTF-8 中文文件名与内容，无 U+FFFD（乱码仅为终端显示层 GBK console，产物文件正确）；
+- **AC-5 降级（用户确认制）**：SKILL.md 指令含降级确认规则——非 clone 仓库场景**优先建议用户在 clone 的仓库内执行**；回退（无本地 clone / fetch 失败×2 / 一致性失败 / match=false×2）**禁止自动降级**，必须先告知回退缺点（慢：MCP 全文级返回 + LLM 转录，20 文件半小时级；大文件易失败：超限文件只能跳过转人工）**并经用户确认**；回退路径流程不回归；**已验**：SKILL.md §3 双路径 + 用户确认制落地（路径选择表、回退缺点告知、重试上限 ≤2），回退路径 §3.3 原样保留；
+- **AC-6 质量**：`vp test` 全绿；`vp check` 通过；`knip`/`depcruise` 无新增违规；`pack:dry-run` 含 `skills/**/check-diff.mjs`、`skills/**/lib/ignore-rules.mjs`；**已验**：vp test 89/89、vp check 全绿、knip/depcruise 无违规、pack 包含两个新文件。
+
+**T28 端到端实测（2026-12-01，主路径全链路）**：MR 1761298 按 SKILL.md §2-§5 完整走通——`get_mr_info` 取 commitId → `merge_file_changes` 落盘 manifest（save-raw，865 字节）→ fetch head → `check-diff` match:true → `index` 49 条 → split.json 三组（deps-first）→ `split` 组合校验通过（3 子补丁）→ `render` 启动监听（HTTP 200，界面待用户浏览器人工验收）。
 
 质量基线：`vp test` 用例全绿；lint 全链通过（vp check + knip + depcruise 无违规）；`pack:dry-run` 包内容验证通过（name/version/bin/files/exports/四类产物）。
 
