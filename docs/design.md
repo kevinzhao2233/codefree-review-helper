@@ -256,12 +256,12 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 | T25  | git 直取主路径：可行性实测（MR 1761298，§4.2 回填）+ 双路径设计（§2/§3.2 改写）                                                                                                                           | c24d87a           | ✅        |
 | T26  | `scripts/check-diff.mjs`（一致性校验 + numstat 三层对账 + ignored 分流 + `--output` 生成 review.diff）+ IGNORE_GLOBS 抽共享模块 `scripts/lib/ignore-rules.mjs`（to-diff 改引，行为不变）                  | c0a2ff4           | ✅        |
 | T27  | SKILL.md §3 双路径改写：主路径（get_mr_info → manifest 落盘 → fetch → check-diff → index）+ 回退路径（现 §3.1-3.3 原样保留）+ 用户确认制降级规则（优先建议 clone 仓库内执行；回退前告知回退缺点并经确认） | c24b234           | ✅        |
-| T28  | 端到端验收（T26+T27 完成后）：真实 MR 走主路径全链路（fetch → check-diff match:true → index → split → render），AC 见 §8.1                                                                                | TBD               | 待验收    |
-| T29  | SDD 固定文件物理隔离（设计 + 规则层）：§2/§3.2.3/§3.3/§3.4 设计落文档；修复 `globToRegExp` 的 `**` 跨段 bug；新增 `SDD_GLOBS` + `isSddFile`（根锚定）+ 单测                                               | TBD               | 待验收    |
-| T30  | 生成层三类分流：`check-diff.mjs` / `to-diff.mjs` 对账与 review.diff 过滤排除 SDD；`ignored.json` 元素加 `kind`；摘要加 `sddIgnored[]`                                                                     | TBD               | 待验收    |
-| T31  | 渲染层两占位组：`render.ts` 按 kind 追加 SDD 组（在前）+ 通用组；`SubPatch.referenceKind` + 前端按 kind 文案；单测                                                                                        | TBD               | 待验收    |
-| T32  | 指令同步：SKILL.md §3（三类分流 + SDD 清单改 `**`）、§4（SDD 规则降级为兜底说明）、§5.1 占位说明                                                                                                          | TBD               | 待验收    |
-| T33  | 端到端验收：MR 1747319 重跑（review.diff 只含 tasks.md、两占位组、split 无 SDD change）+ AC 回填                                                                                                          | TBD               | 待验收    |
+| T28  | 端到端验收（T26+T27 完成后）：真实 MR 走主路径全链路（fetch → check-diff match:true → index → split → render），AC 见 §8.1                                                                                | e58be70           | ✅        |
+| T29  | SDD 固定文件物理隔离（设计 + 规则层）：§2/§3.2.3/§3.3/§3.4 设计落文档；修复 `globToRegExp` 的 `**` 跨段 bug；新增 `SDD_GLOBS` + `isSddFile`（根锚定）+ 单测                                               | 4a189ab           | ✅        |
+| T30  | 生成层三类分流：`check-diff.mjs` / `to-diff.mjs` 对账与 review.diff 过滤排除 SDD；`ignored.json` 元素加 `kind`；摘要加 `sddIgnored[]`                                                                     | d5bb5f9           | ✅        |
+| T31  | 渲染层两占位组：`render.ts` 按 kind 追加 SDD 组（在前）+ 通用组；`SubPatch.referenceKind` + 前端按 kind 文案；单测                                                                                        | 5d0b3df           | ✅        |
+| T32  | 指令同步：SKILL.md §3（三类分流 + SDD 清单改 `**`）、§4（SDD 规则降级为兜底说明）、§5.1 占位说明                                                                                                          | 8710860           | ✅        |
+| T33  | 端到端验收：MR 1747319 重跑（review.diff 只含 tasks.md、两占位组、split 无 SDD change）+ AC 回填                                                                                                          | 45f385c           | ✅        |
 
 ### 8.1 T26-T28 验收标准（AC）
 
