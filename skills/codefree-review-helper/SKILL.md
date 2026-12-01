@@ -48,22 +48,33 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs <subcommand>
 ## 2. 定位 MR
 
 1. 调 `get_mr_info(mergeId)` 校验存在性与访问权限，取标题、状态、源/目标分支。**注意**：`mergeRequestStatus` 的数值枚举与工具文档（0/1/2）实测不符（出现过 7），**不要按 0/1/2 硬解码**，向用户报告原始数值并建议以 MR 页面为准。
-2. MR 不存在或无权限：明确报错并停止，不进入取 diff。
-3. 向用户报告：MR 标题、状态（原始值）、源/目标分支、`repoFullName`（形如 `projName/repoName`，注意 `projName` 是项目标识而非仓库名）。状态非开启时明确提醒（已合并/已关闭的 MR 仍可评审，但回帖可能受限）。
+2. 同时从返回提取 diff 窗口两枚 commitId：`targetCommitId`（diff 基线）与 `resourceCommitId`（MR head）。**严禁使用 `startSourceCommitId`**——那是 MR 创建时的旧值，不是当前评审的 diff 端点。
+3. MR 不存在或无权限：明确报错并停止，不进入取 diff。
+4. 向用户报告：MR 标题、状态（原始值）、源/目标分支、`repoFullName`（形如 `projName/repoName`，注意 `projName` 是项目标识而非仓库名）。状态非开启时明确提醒（已合并/已关闭的 MR 仍可评审，但回帖可能受限）。
 
-## 3. 获取并拼装 diff
+## 3. 获取并拼装 diff：双路径（用户确认制切换）
 
-**MCP 工具的返回是 Gerrit 风格结构化 JSON（`ab`/`a`/`b` 行数组 + `hunk` 行号），不是文本 diff**。工作目录用一次性目录（如 `mktemp -d`）。
+获取 diff 有两条路径，**优先建议在 clone 的仓库内进行评审（主路径）**：
+
+| 场景                                                                                                 | 走向                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 当前工作目录（或用户显式给的路径）是 git 仓库，且 `git remote -v` 某 remote 的 URL 含 `repoFullName` | 主路径（§3.2，默认，无需额外确认）                                                                                                          |
+| 当前目录不是该 MR 的仓库                                                                             | **优先建议用户在 clone 的仓库内执行本评审**（或提供 clone 路径）；用户确无本地 clone → 告知回退路径缺点并**经用户确认**后走回退路径（§3.3） |
+| 主路径中途失败（fetch×2 / check-diff 一致性失败 / match=false×2）                                    | **禁止自动回退**：停下报告失败步骤与具体原因，向用户告知回退路径缺点，询问是否回退；用户确认后才走回退路径（§3.3）                          |
+
+**回退路径的缺点（每次询问时必须如实告知，不粉饰）**：a) **慢**——`merge_file_diff` 返回全文级上下文且需 LLM 逐字符转录落盘，20 个文件量级的 MR 需半小时以上；b) **大文件易失败**——超大文件转录易截断/抄错，超限文件（`codeLineExceed=true`）只能跳过并转人工到 MR 页面评审。
+
+工作目录用一次性目录（如 `mktemp -d`）。
+
+### 3.1 拉取变更文件列表并落盘（两条路径共用）
+
+分页调 `merge_file_changes(mergeId, pageNum, pageSize)`（pageNum 从 1 起，`pageSize` 建议 50 减少页数），**每页把 MCP 返回的完整字符串原样经 stdin 交给脚本落盘为 `manifest-<pageNum>.json`**：
 
 > **落盘唯一通道：`scripts/save-raw.mjs`。** 严禁用 write 工具手工重建这段 JSON——
 > MCP 返回落在会话上下文里，让 LLM 逐字符转录超大 JSON 既慢又易错（缺引号/截断/摘抄，
 > to-diff 对账时才暴露）。正确做法是**原样透传**：把 MCP 返回的完整字符串经 stdin 交给脚本，
 > 脚本负责 `JSON.parse` 合法性、结构校验、规范化落盘。脚本 stdout 输出摘要；失败会带精确
 > 错误（非法 JSON 给 position + 出错片段，结构错误给缺哪个字段），按提示修正后重试（≤2 次）。
-
-### 3.1 拉取变更文件列表并落盘
-
-分页调 `merge_file_changes(mergeId, pageNum, pageSize)`（pageNum 从 1 起），**每页把 MCP 返回的完整字符串原样经 stdin 交给脚本落盘为 `manifest-<pageNum>.json`**：
 
 ```bash
 # bash：把 MCP 返回粘贴到 heredoc 原样传入
@@ -81,7 +92,40 @@ EOF
 
 脚本会校验 `data.dataList` 为非空数组且每条含 `fileName`。翻页直到取完全部文件；以页面返回的 `dataCount`/`dataList` 实际条数判断是否还有下一页，不得截断。
 
-### 3.2 逐文件取 diff 并落盘
+### 3.2 主路径：git 直取（强烈建议）
+
+在本地仓库用 MR 的 diff 窗口（`<targetCommitId>...<resourceCommitId>`）直接生成 unified diff，毫秒级完成、零转录。
+
+1. **fetch 源分支**（在本地仓库执行；只更新 remote-tracking refs 与对象库，不动工作区、不 pull/push/checkout）：
+
+   ```bash
+   git -C <repo> fetch <remote> <resourceBranchName>
+   # 分支已删时兜底（fetch by SHA，不保证成功）：
+   git -C <repo> fetch <remote> <resourceCommitId>
+   ```
+
+   fetch 重试 ≤2 次；仍失败**不自动回退**——报告错误原因、按 §3 开头告知回退缺点、经用户确认后走 §3.3。
+
+2. **对账并生成**（`check-diff.mjs`：一致性校验 → numstat 三层对账 → ignored 分流 → git 原生 `--output` 生成）：
+
+   ```bash
+   node <skill-dir>/scripts/check-diff.mjs <work-dir> \
+     --repo <repo> --base <targetCommitId> --head <resourceCommitId> \
+     -o <work-dir>/review.diff
+   ```
+
+   - `--base`/`--head` 用 §2 第 2 条提取的 commitId；
+   - stdout 摘要 `match: true` 才算通过 → 进 §3.4；
+   - `match: false`（exit 1）：摘要的 `missing[]`/`extra[]`/`lineMismatch[]` 列明每个不一致文件与 expected/actual。重试 ≤2 次（重 fetch / 核对 manifest 落盘）仍失败 → **不自动回退**——列出全部差异明细、按 §3 开头告知回退缺点、经用户确认后走 §3.3；
+   - `binary[]` 非空：这些文件是二进制（numstat 为 `-`，git 无法生成文本 diff），不出现在评审界面，最终简报中告知用户需人工到 MR 页面查看；
+   - `ignored[]`（lock 文件/编辑器配置）不进 review.diff，`{ file, add, del }` 由脚本落盘 `ignored.json`（与 review.diff 同目录），`render` 在评审界面底部以"仅展示·不评审"占位组列出，保证用户提交的文件在界面上一一可对账；
+   - **SDD 过程文档不在此列**：`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*` 等 SDD 规范固定文件照常进 review.diff（见 §4 的 AI 评论约束）。
+
+### 3.3 回退路径：MCP 逐文件（经用户确认后使用）
+
+**MCP 工具的返回是 Gerrit 风格结构化 JSON（`ab`/`a`/`b` 行数组 + `hunk` 行号），不是文本 diff**。
+
+#### 3.3.1 逐文件取 diff 并落盘
 
 按 manifest 合并后的文件顺序（第 i 个文件，i 从 0 起），对每个变更文件调 `merge_file_diff(mergeId, fileName)`，**把 MCP 返回的完整字符串原样经 stdin 交给脚本落盘为 `diffs/<i>.json`**（方式同 §3.1，kind 用 `diff`）：
 
@@ -98,7 +142,7 @@ EOF
 - **通用大文件（只读占位组）**：`pnpm-lock.yaml` 等 lock 文件与 `.vscode/*`、`.idea/*` 等编辑器配置由 `to-diff.mjs` 自动跳过，**不进 review.diff、不做 AI 分析**。这类文件可不调 `merge_file_diff`（省请求），manifest 命中时直接跳过落盘。`to-diff.mjs` 会把它们的信息（文件名+变更行数）写入 `ignored.json`（与 review.diff 同目录），`render` 在评审界面底部以"仅展示·不评审"占位组列出，保证用户提交的文件在界面上一一可对账。
 - **SDD 过程文档不在此列**：`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*` 等 SDD 规范固定文件**必须**出现在 diff 与评审页面上，只是**不做 AI 评论分析**（见 §4）。它们照常拉 diff、进 review.diff。
 
-### 3.3 转换与对账
+#### 3.3.2 转换与对账
 
 ```bash
 node <skill-dir>/scripts/to-diff.mjs <work-dir> -o review.diff
@@ -106,16 +150,16 @@ node <skill-dir>/scripts/to-diff.mjs <work-dir> -o review.diff
 
 脚本做的事：合并 manifest 分页 → 尾部空串修正（研发云会把文件末尾换行塞成 `b`/`ab` 尾部 `""`）→ 顺序指针遍历生成带行号的 hunk → 按 diffType 补文件头外壳 → 与 `addLines`/`delLines` 对账。
 
-- stdout 摘要 `match: true` 才算通过；`match: false` 时**不要手工修补 review.diff**。落盘已由 save-raw.mjs 保证是合法 JSON，此时多为**内容级不完整**（文件被截断/摘抄/抄错字段）——回到 §3.1/§3.2 用 save-raw 重新原样落盘后再重跑（≤2 次）；
+- stdout 摘要 `match: true` 才算通过；`match: false` 时**不要手工修补 review.diff**。落盘已由 save-raw.mjs 保证是合法 JSON，此时多为**内容级不完整**（文件被截断/摘抄/抄错字段）——回到 §3.3.1 用 save-raw 重新原样落盘后再重跑（≤2 次）；
 - `skipped`（超限）与 `ignored`（通用大文件）非空时在最终简报中列明对应的文件。
 
-### 3.4 索引校验
+### 3.4 索引校验（两条路径共用）
 
 ```bash
 node <codefree-review-helper-dist>/codefree-review-helper.mjs index review.diff -o pr.index.txt
 ```
 
-解析失败或 0 change：按 §3.3 的规则重试；diff 为空（MR 无变更）：明确报错并停止。
+解析失败或 0 change：主路径回 §3.2 重跑 `check-diff.mjs`、回退路径按 §3.3.2 的规则重试（均 ≤2 次）；diff 为空（MR 无变更）：明确报错并停止。
 
 ## 4. 索引与切分
 
@@ -156,7 +200,7 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs split review.diff 
 
 `split` 自带组合验证（子 patch 按序应用 == 原 diff）。失败时按报错修正 `split.json` 重试（≤2 次）。
 
-**传递只读占位组清单**：若 `to-diff.mjs` 生成了 `ignored.json`（与 review.diff 同目录，通用大文件清单），把它拷入 `output/`，`render` 才会在评审界面底部列出这些"仅展示·不评审"文件。无 `ignored.json` 时跳过本步。
+**传递只读占位组清单**：若 review.diff 同目录有 `ignored.json`（通用大文件清单：主路径由 `check-diff.mjs` 生成、回退路径由 `to-diff.mjs` 生成），把它拷入 `output/`，`render` 才会在评审界面底部列出这些"仅展示·不评审"文件。无 `ignored.json` 时跳过本步。
 
 ```bash
 # bash
