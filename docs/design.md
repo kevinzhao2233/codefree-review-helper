@@ -283,8 +283,8 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 - **AC-3 回退路径同构（to-diff）**：含 SDD 文件的 fixture 走回退路径，SDD 文件同样不进 review.diff、ignored.json 标 `kind=sdd`；**已验**（2026-12-01）：`to-diff.test.mjs` 4 用例（SDD+lock 分流、深层 reports、空数组回归、specs/<SPEC>/tasks.md 不误伤）全绿；
 - **AC-4 渲染两占位组**：render 追加两个只读占位组——SDD 组（在前，描述含"SDD 规范文件（仅展示，不评审）"）+ 通用组（在后）；两组均不计入 patch 数、无评论/评审入口；SDD 组说明文案与通用组区分；**已验**（2026-12-01）：`/api/patches` 实测 3 patch（正常 tasks.md + `kind=sdd` 组 files=2 在前 + `kind=generic` 组 files=1 在后）；空组不追加；`render.test.ts` 3 用例（两组拆分与顺序、文件内顺序无关、无 kind 归 generic）；
 - **AC-5 向后兼容**：旧 `ignored.json`（元素无 `kind`）全部归入通用组；空数组 `[]` 不追加任何占位组；**已验**（2026-12-01）：render 单测"treats entries without kind as generic"与"does not append a placeholder group when ignored.json is absent or empty"通过；check-diff/to-diff 空数组落盘回归用例通过；
-- **AC-6 端到端（MR 1747319 重跑）**：全流程走通，split.json 的所有 change 均属 tasks.md（SDD 文件不在 index，agent 无物理机会生成 SDD draftComments）；评审界面只有 tasks.md 可评审 + 两个占位卡片；
-- **AC-7 质量**：`vp test` 全绿；`vp check` 通过；`knip`/`depcruise` 无新增违规；`pack:dry-run` 含 `skills/**/lib/ignore-rules.mjs`。
+- **AC-6 端到端（MR 1747319 重跑）**：全流程走通，split.json 的所有 change 均属 tasks.md（SDD 文件不在 index，agent 无物理机会生成 SDD draftComments）；评审界面只有 tasks.md 可评审 + 两个占位卡片；**已验**（2026-12-01）：`check-diff` → `match:true`、`ignored:[]`、`sddIgnored` 2 条（sdd-state.yaml + gate3-report.md）；`index` → 162 条、仅 `## docs/specs/SPEC-FZP-001/tasks.md` 一个分节；`split` 组合校验通过（1 组 0-161，`draftComments` 出现 0 次、无 sdd-state 引用）；render `/api/patches` → 2 patch = 1 正常 tasks.md 组 + 1 `kind=sdd` 占位组（files=2，在前）；本 MR 无 generic 文件故通用组不追加（两组并存已在 AC-4 验证）；
+- **AC-7 质量**：`vp test` 全绿；`vp check` 通过；`knip`/`depcruise` 无新增违规；`pack:dry-run` 含 `skills/**/lib/ignore-rules.mjs`。**已验**（2026-12-01）：`vp test` 123/123、`vp check` 通过、`knip` 无新增、`depcruise` 54 模块 105 依赖 0 违规；`pack:dry-run` 含 `scripts/lib/ignore-rules.mjs`。
 
 ## 9. 遗留项
 
