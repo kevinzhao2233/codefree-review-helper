@@ -176,6 +176,47 @@ describe("parseSubPatchesFromDir", () => {
       expect(result[0]!.referenceFiles).toBeUndefined();
     });
   });
+
+  it("splits ignored.json into SDD and generic groups (SDD first)", () => {
+    writeFileSync(join(dir, "sub1.diff"), fakeDiff("a.ts"));
+    // generic listed first in the file — SDD group must still come first
+    writeFileSync(
+      join(dir, "ignored.json"),
+      JSON.stringify([
+        { file: "pnpm-lock.yaml", add: 120, del: 80, kind: "generic" },
+        { file: "docs/sdd-state.yaml", add: 37, del: 11, kind: "sdd" },
+        { file: "docs/specs/S/items/x/reports/gate.md", add: 85, del: 0, kind: "sdd" },
+      ]),
+    );
+
+    return parseSubPatchesFromDir(dir).then((result) => {
+      expect(result).toHaveLength(3);
+      const sdd = result[1]!;
+      expect(sdd.description).toBe("SDD 规范文件（仅展示，不评审）");
+      expect(sdd.referenceKind).toBe("sdd");
+      expect(sdd.referenceFiles).toEqual([
+        { file: "docs/sdd-state.yaml", add: 37, del: 11 },
+        { file: "docs/specs/S/items/x/reports/gate.md", add: 85, del: 0 },
+      ]);
+      const generic = result[2]!;
+      expect(generic.description).toBe("通用文件（仅展示，不评审）");
+      expect(generic.referenceKind).toBe("generic");
+      expect(generic.referenceFiles).toEqual([{ file: "pnpm-lock.yaml", add: 120, del: 80 }]);
+    });
+  });
+
+  it("treats entries without kind as generic (backward compatible)", () => {
+    writeFileSync(join(dir, "sub1.diff"), fakeDiff("a.ts"));
+    writeFileSync(
+      join(dir, "ignored.json"),
+      JSON.stringify([{ file: "pnpm-lock.yaml", add: 1, del: 2 }]),
+    );
+
+    return parseSubPatchesFromDir(dir).then((result) => {
+      expect(result).toHaveLength(2);
+      expect(result[1]!.referenceKind).toBe("generic");
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -17,6 +17,8 @@ export interface SubPatch {
   diff: string;
   draftComments: AgentDraftComment[];
   rewrites?: ResolvedRewriteBlock[];
+  /** Read-only placeholder group kind: "sdd" (SDD spec docs) or "generic" (lock/editor config). */
+  referenceKind?: "sdd" | "generic";
   /** Read-only placeholder group: files listed for completeness, not reviewed. */
   referenceFiles?: { file: string; add: number; del: number }[];
 }
@@ -334,31 +336,40 @@ export async function parseSubPatchesFromDir(dir: string): Promise<SubPatch[]> {
     });
   }
 
-  // T24: read-only placeholder group for generic/large files (lock, editor
-  // config) that are intentionally not included in review.diff. Appended at
-  // the bottom so the reviewer still sees every submitted file, without
-  // diff rendering or review/comment affordances. See design.md T24.
+  // T24/T29: read-only placeholder groups for files intentionally excluded from
+  // review.diff, split by kind (SDD first — context baseline; generic last).
+  // See design.md §3.2.3 / §3.3.
   await appendReferenceGroup(patches, dir);
 
   return patches;
 }
 
 async function appendReferenceGroup(patches: SubPatch[], dir: string): Promise<void> {
-  let referenceFiles: { file: string; add: number; del: number }[] = [];
+  type Entry = { file: string; add: number; del: number; kind?: "sdd" | "generic" };
+  let entries: Entry[] = [];
   try {
     const raw = await readFile(resolve(dir, "ignored.json"), "utf-8");
-    const parsed = JSON.parse(raw) as { file: string; add: number; del: number }[];
-    referenceFiles = Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(raw) as Entry[];
+    entries = Array.isArray(parsed) ? parsed : [];
   } catch {
     return; // no ignored.json — nothing to append
   }
-  if (referenceFiles.length === 0) return;
+  if (entries.length === 0) return;
 
-  patches.push({
-    index: patches.length,
-    description: "通用文件（仅展示，不评审）",
-    diff: "",
-    draftComments: [],
-    referenceFiles,
-  });
+  const groups = [
+    { kind: "sdd" as const, description: "SDD 规范文件（仅展示，不评审）" },
+    { kind: "generic" as const, description: "通用文件（仅展示，不评审）" },
+  ];
+  for (const { kind, description } of groups) {
+    const files = entries.filter((e) => (kind === "sdd" ? e.kind === "sdd" : e.kind !== "sdd"));
+    if (files.length === 0) continue;
+    patches.push({
+      index: patches.length,
+      description,
+      diff: "",
+      draftComments: [],
+      referenceKind: kind,
+      referenceFiles: files.map(({ file, add, del }) => ({ file, add, del })),
+    });
+  }
 }

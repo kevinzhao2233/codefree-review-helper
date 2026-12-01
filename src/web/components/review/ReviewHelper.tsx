@@ -61,6 +61,8 @@ export interface SubPatch {
   draftComments: AgentDraftComment[];
   /** Experimental: equivalent re-expressions shown in place of the code. */
   rewrites?: ResolvedRewriteBlock[];
+  /** Read-only placeholder group kind: "sdd" (SDD spec docs) or "generic" (lock/editor config). */
+  referenceKind?: "sdd" | "generic";
   /** Read-only placeholder group: files listed for completeness, not reviewed. */
   referenceFiles?: { file: string; add: number; del: number }[];
 }
@@ -1520,6 +1522,10 @@ export function ReviewHelper({ patches, onSubmit }: ReviewHelperProps) {
 function ReferenceFilesView({ patch }: { patch: SubPatch }) {
   const totalAdd = patch.referenceFiles?.reduce((n, f) => n + f.add, 0) ?? 0;
   const totalDel = patch.referenceFiles?.reduce((n, f) => n + f.del, 0) ?? 0;
+  const intro =
+    patch.referenceKind === "sdd"
+      ? "以下为 SDD 数字员工生成的过程文档（状态机、索引、需求/接口/任务与 Gate 报告等），不参与 AI 分析与评审，仅在此列出展示。"
+      : "以下为通用/体积较大的文件（如 lock 文件、编辑器配置），不参与 AI 分析与评审，仅在此列出展示。";
   return (
     <div className="flex h-full flex-col">
       <header className="mb-4 flex items-center gap-2">
@@ -1535,8 +1541,7 @@ function ReferenceFilesView({ patch }: { patch: SubPatch }) {
       </header>
 
       <p className="mb-4 max-w-2xl text-[13px] leading-relaxed text-muted-foreground">
-        以下为通用/体积较大的文件（如 lock 文件、编辑器配置），不参与 AI
-        分析与评审，仅在此列出展示。
+        {intro}
         {totalAdd > 0 || totalDel > 0 ? ` 共 ${totalAdd} 行新增、${totalDel} 行删除。` : ""}
         如需查看具体改动，请到 MR 页面查看。
       </p>
