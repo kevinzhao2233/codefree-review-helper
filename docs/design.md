@@ -20,11 +20,11 @@
   ① 定位 MR ──── 研发云 MCP：get_mr_info（标题/状态/分支/repoFullName/targetCommitId/resourceCommitId）
   ② 获取 diff ── 双路径（自动选择，见 §3.2）：
        主路径（本地有该 MR 的仓库 clone）：manifest 落盘（save-raw，量小）
-         → git fetch 源分支 → scripts/check-diff.mjs（numstat 对账 + 过滤 ignored + 生成 review.diff）
+         → git fetch 源分支 → scripts/check-diff.mjs（numstat 对账 + 三类分流 + 生成 review.diff）
        回退路径（fetch 失败 / 对账失败）：MCP 逐文件
          → merge_file_changes（分页）→ merge_file_diff 逐文件
          → scripts/save-raw.mjs 强制原样落盘（校验）→ scripts/to-diff.mjs 转 unified diff → review.diff
-       两条路径产物一致：review.diff + ignored.json（同目录）
+       两条路径产物一致：review.diff + ignored.json（同类分流：正常 / 通用大文件 / SDD 规范文件）
   ③ 索引 ─────── codefree-review-helper index review.diff > pr.index.txt
   ④ 切分 ─────── CodeFree 按 references/split.md 生成 split.json（groups + draftComments）
   ⑤ 验证渲染 ─── codefree-review-helper split review.diff split.json -o output/
@@ -90,20 +90,47 @@ to-diff 转换（实测 440/440 行对账通过）：
 
 要点：`pageSize` 默认 10 按分页循环取全量；`codeLineExceed=true`（超限截断）的文件跳过并提示人工评审；空 MR 报错停止。
 
-#### 3.2.3 双路径统一的文件分流与共享忽略规则
+#### 3.2.3 双路径统一的文件分流与共享忽略规则（T29 起为三类）
 
-两条路径对"哪些文件进 review.diff"的判断必须一致，由共享模块保证：
+两条路径对"哪些文件进 review.diff"的判断必须一致，由共享模块 `skills/codefree-review-helper/scripts/lib/ignore-rules.mjs` 保证（`to-diff.mjs` 回退路径与 `check-diff.mjs` 主路径共同引用，随 npm 包 `files` 中的 `skills/` 发布）。分流为三类：
 
-- **共享忽略规则**：IGNORE_GLOBS 从 `to-diff.mjs` 抽到 `skills/codefree-review-helper/scripts/lib/ignore-rules.mjs`（导出 `IGNORE_GLOBS`、`isIgnoredFile`），`to-diff.mjs`（回退路径）与 `check-diff.mjs`（主路径）共同引用；该文件随 npm 包 `files` 中的 `skills/` 一并发布；
-- **通用大文件（只读占位组，T24）**：固定跳过规则（`pnpm-lock.yaml` 等 lock 文件、`.vscode/*`、`.idea/*` 等编辑器配置），体积大、无评审价值，**不进 review.diff、不做 AI 分析**。但不"凭空丢弃"：跳过文件的 `{ file, add, del }` 信息单独落盘为 `ignored.json`（与 review.diff 同目录）；skill 流程把该清单拷入 `output/`；`render` 读取后在子补丁列表**最底部**追加一个"仅展示·不评审"的占位组，以**文件占位条目（文件名 + 变更行数）**展示，不渲染 diff、不提供评论/评审入口，保证用户提交的文件在界面上一一可对账；
-- **SDD 规范文件保留但跳过 AI 评论**：SDD 数字员工产生的过程文档（`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*`）属配置文件，**不**在忽略规则内——照常拉 diff、出现在评审页面；但 skill 指令要求不对其生成 `draftComments`（见 SKILL.md §4）。
+| 类别         | 判定                                    | 去向                                                                                                             |
+| ------------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 正常文件     | 其余全部                                | 进 review.diff → index → 评审卡片组                                                                              |
+| 通用大文件   | `IGNORE_GLOBS`（lock/编辑器配置）       | 不进 review.diff；`ignored.json`（`kind=generic`）；render「通用文件（仅展示，不评审）」占位组                   |
+| SDD 规范文件 | `SDD_GLOBS`（SDD 数字员工固定产出位置） | 不进 review.diff；`ignored.json`（`kind=sdd`）；render「SDD 规范文件（仅展示，不评审）」占位组（排在通用组之前） |
+
+**glob 语义（T29 实测定案）**：
+
+- `globToRegExp`：`*` 不跨目录段（`[^/]*`），`**` 跨（`.*`）。**初版实现的 `**` 转换有 bug**——`**` 先被替换成 `.*`，随后 `.replace(/\*/g, "[^/]*")` 又把其中的 `*` 二次替换成 `.[^/]*`，实际**不跨段**；现有 `IGNORE_GLOBS` 无 `**` 故从未暴露。改为占位符法：`**`→占位符、`*`→`[^/]*`、占位符→`.*`；
+- 通用 `IGNORE`：**任意层级命中**（`web/pnpm-lock.yaml` 命中 `pnpm-lock.yaml`）——monorepo 每个子包的 lock 都需排除；
+- SDD：**根锚定**（`^pattern$`，不带"任意前缀"分支）——SDD 产物位置固定在仓库根 `docs/`，`frontend/docs/sdd-state.yaml` 不应算 SDD 文件。
+
+**SDD_GLOBS（5 条）**：
+
+```
+docs/sdd-state.yaml
+docs/prd-index.md
+docs/specs/*/adrs/**
+docs/specs/*/api/**
+docs/specs/*/items/**
+```
+
+末段用 `**` 才能覆盖深层文件（如 `items/<uuid>/reports/gate3-report.md`）；实测 MR 1747319 的 `gate3-report.md` 正因清单字面 `items/*` 漏匹配而进入评审。`docs/specs/<SPEC>/tasks.md`、`spec.md`、`design.md` 等仍可评审（不命中）。
+
+**ignored.json 结构**：`[{ file, add, del, kind?: "generic" | "sdd" }]`，`kind` 缺省 `generic`（兼容旧落盘与手写文件）；无忽略文件时落空数组 `[]`（render 不追加任何占位组）。
+
+**物理隔离取代"指令约束不评论"**：SDD 文件不进 review.diff → 不在 `pr.index.txt` → split 的 change 编号里不存在 → agent 没有物理机会为其生成 `draftComments`。初版设计（T23）靠 SKILL 指令约束"SDD 不生成 AI 评论"，实测 MR 1747319 有 4 条草稿全部锚在 SDD 文件上（`docs/sdd-state.yaml` ×2、`items/*/reports/gate3-report.md` ×2），例外条款（"字段/结构明显错误"）失控，故改为物理隔离。
 
 ### 3.3 切分与浏览器评审
 
 - `index` 输出 `## <file>` + `[index] +/- L<lineNo>: <content>` 编号清单；切分规则见 `skills/codefree-review-helper/references/split.md`（`deps-first` 默认、每组中文 description、draftComments 锚定同组 change）；
 - `split` 自带组合验证（子 patch 按序应用 == 原 diff），失败修正 split.json 重试 ≤2 次；
 - `render` 启动本地 HTTP 服务渲染评审界面（依赖 `dist/web` 产物，需先 `npm run build`）；
-- **只读占位组（T24）**：`render` 读取 `output/ignored.json`（`[{ file, add, del }]`），在子补丁列表末尾追加一个描述为"通用文件（仅展示，不评审）"的占位组（`SubPatch.referenceFiles` 标记，diff 为空）。UI 识别该组后按文件占位列表渲染，禁用评论/评审入口；不参与评论计数与提交。
+- **只读占位组（T24/T29）**：`render` 读取 `output/ignored.json`，按 `kind` 分组追加占位组（`SubPatch.referenceFiles` 标记、`referenceKind` 区分、diff 为空）：
+  - `kind=sdd` → 「SDD 规范文件（仅展示，不评审）」，**排在通用组之前**（SDD 状态是本次评审的上下文基线）；
+  - `kind=generic`（或 `kind` 缺省）→ 「通用文件（仅展示，不评审）」，即 T24 行为。
+    UI 按文件占位列表渲染（文件名 + 新增/删除行数），禁用评论/评审入口；不参与评论计数与提交。两组说明文案按 kind 区分：SDD 组注明"SDD 数字员工生成的过程文档，不参与 AI 分析与评审，如需查看具体改动请到 MR 页面"。
 
 ### 3.4 提交交接（agent 与用户之间的可靠通道）
 
@@ -117,11 +144,15 @@ to-diff 转换（实测 440/440 行对账通过）：
 
 **agent 工作流**（SKILL.md §5，硬性约束）：
 
-- 评审工作目录必须在系统临时目录（`mktemp -d` / `$env:TEMP`），禁止进用户仓库（防 git 污染）；
-- render 必须**后台启动**（前台会被会话超时杀掉）；端口冲突用 `-p` 换端口；
-- 每次工具调用顺带轮询 `submission.json`；用户说"已提交"也先查文件；回帖完成前不删该文件（幂等重跑依据）；
+- 评审工作目录必须在系统临时目录，命名固定 `crh-<mergeId>`（已存在直接复用，不新建、不问用户）；禁止进用户仓库（防 git 污染）；
+- **幂等短路**：目录已存在且含 `output/submission.json` → 上次评审已提交、回帖未完成 → 直接进回帖（§3.5）；仅用户明确要求"重新评审"时才删旧产物重走；
+- render 必须**后台静默启动**（前台会被会话超时杀掉），记录 PID；**不输出"评审界面已启动…"类等待提示**（render 默认自动开浏览器）；
+- **提交后 render 进程自动退出是设计行为**（提交落盘 → 500ms 后关服务退出），"进程不存在 + 端口拒绝"不是故障；
+- **分段阻塞轮询** `submission.json`（单轮 ≤100s，未命中自动下一轮，直到出现/进程退出/用户说话）；进程退出先查文件：存在 → 正常提交，不存在 → 异常（报告用户，禁止擅自重启）；
+- 回帖完成前不删该文件（幂等重跑依据）；
 - **重启服务必须加 `--no-open`**：用户旧界面还开着（评论在旧 Tab 内存里），重复开新 Tab 是空白界面；仅界面已关闭才去掉 `--no-open`；
-- 重启顺序：删旧 `submission.json` → 确认端口 → 后台启动 → 请用户在原界面点"重试"。
+- 重启顺序：删旧 `submission.json` → 确认端口 → 后台启动 → 请用户在原界面点"重试"；
+- **交互原则**：除意外（回退路径/网络/平台错误/MCP 不可用/重试 2 次仍失败）与发送评论前确认、用户主动说话外，不询问、不确认、不输出等待提示，直接按流程走完。
 
 ### 3.5 评论回帖
 
@@ -226,6 +257,11 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 | T26  | `scripts/check-diff.mjs`（一致性校验 + numstat 三层对账 + ignored 分流 + `--output` 生成 review.diff）+ IGNORE_GLOBS 抽共享模块 `scripts/lib/ignore-rules.mjs`（to-diff 改引，行为不变）                  | c0a2ff4           | ✅        |
 | T27  | SKILL.md §3 双路径改写：主路径（get_mr_info → manifest 落盘 → fetch → check-diff → index）+ 回退路径（现 §3.1-3.3 原样保留）+ 用户确认制降级规则（优先建议 clone 仓库内执行；回退前告知回退缺点并经确认） | c24b234           | ✅        |
 | T28  | 端到端验收（T26+T27 完成后）：真实 MR 走主路径全链路（fetch → check-diff match:true → index → split → render），AC 见 §8.1                                                                                | TBD               | 待验收    |
+| T29  | SDD 固定文件物理隔离（设计 + 规则层）：§2/§3.2.3/§3.3/§3.4 设计落文档；修复 `globToRegExp` 的 `**` 跨段 bug；新增 `SDD_GLOBS` + `isSddFile`（根锚定）+ 单测                                               | TBD               | 待验收    |
+| T30  | 生成层三类分流：`check-diff.mjs` / `to-diff.mjs` 对账与 review.diff 过滤排除 SDD；`ignored.json` 元素加 `kind`；摘要加 `sddIgnored[]`                                                                     | TBD               | 待验收    |
+| T31  | 渲染层两占位组：`render.ts` 按 kind 追加 SDD 组（在前）+ 通用组；`SubPatch.referenceKind` + 前端按 kind 文案；单测                                                                                        | TBD               | 待验收    |
+| T32  | 指令同步：SKILL.md §3（三类分流 + SDD 清单改 `**`）、§4（SDD 规则降级为兜底说明）、§5.1 占位说明                                                                                                          | TBD               | 待验收    |
+| T33  | 端到端验收：MR 1747319 重跑（review.diff 只含 tasks.md、两占位组、split 无 SDD change）+ AC 回填                                                                                                          | TBD               | 待验收    |
 
 ### 8.1 T26-T28 验收标准（AC）
 
@@ -240,10 +276,21 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 
 质量基线：`vp test` 用例全绿；lint 全链通过（vp check + knip + depcruise 无违规）；`pack:dry-run` 包内容验证通过（name/version/bin/files/exports/四类产物）。
 
+### 8.2 T29-T33 验收标准（AC，SDD 物理隔离）
+
+- **AC-1 规则正确性（glob 矩阵）**：14 路径用例——`docs/sdd-state.yaml`、`docs/prd-index.md`、`adrs/*.md`、`adrs/templates/*.md`（深层）、`api/*.md`、`items/<uuid>/reports/gate3-report.md`（深层）、`items/<uuid>/tasks.md` 全部命中 SDD；`docs/specs/<SPEC>/tasks.md`、`spec.md`、`design.md`、`src/**`、`docs/other.md`、`docs/sdd-state.yaml.bak`、`frontend/docs/sdd-state.yaml`（根锚定）全部不命中；IGNORE 语义不变（`web/pnpm-lock.yaml` 命中 `pnpm-lock.yaml`）；`globToRegExp("**")` 转换结果为跨段 `.*`；**已验**（2026-12-01）：`scripts/lib/ignore-rules.test.mjs` 25 用例全绿（7 命中 + 7 不命中 + IGNORE 6 条行为不变 + `**` 跨段 3 条 + 根锚定 2 条），`vp test` 114/114；
+- **AC-2 生成层分流（真实 MR 1747319）**：check-diff `match:true`；review.diff 只含 `docs/specs/SPEC-FZP-001/tasks.md`（+160/-2）；`ignored.json` 2 条且均 `kind=sdd`（`docs/sdd-state.yaml` +37/-11、`items/*/reports/gate3-report.md` +85/-0）；`index` 变更条数等于 tasks.md 的 162 条（SDD 文件零变更进入）；
+- **AC-3 回退路径同构（to-diff）**：含 SDD 文件的 fixture 走回退路径，SDD 文件同样不进 review.diff、ignored.json 标 `kind=sdd`；
+- **AC-4 渲染两占位组**：render 追加两个只读占位组——SDD 组（在前，描述含"SDD 规范文件（仅展示，不评审）"）+ 通用组（在后）；两组均不计入 patch 数、无评论/评审入口；SDD 组说明文案与通用组区分；
+- **AC-5 向后兼容**：旧 `ignored.json`（元素无 `kind`）全部归入通用组；空数组 `[]` 不追加任何占位组；
+- **AC-6 端到端（MR 1747319 重跑）**：全流程走通，split.json 的所有 change 均属 tasks.md（SDD 文件不在 index，agent 无物理机会生成 SDD draftComments）；评审界面只有 tasks.md 可评审 + 两个占位卡片；
+- **AC-7 质量**：`vp test` 全绿；`vp check` 通过；`knip`/`depcruise` 无新增违规；`pack:dry-run` 含 `skills/**/lib/ignore-rules.mjs`。
+
 ## 9. 遗留项
 
 - 未实测场景（留待真实 MR）：已关闭 MR 的评审与回帖；deletions 侧全局评论；行内失败降级全局；空评论不调写接口；`codeLineExceed=true` 超限文件行为；
 - git 直取主路径未实测场景：binary 文件（numstat 为 `-`）在研发云 manifest 中的 addLines/delLines 表现；MR 评审过程中 target 分支前移导致 manifest 逐文件 `compareCommitId` 不一致的极端场景（当前按"一致性校验失败 → 降级回退"处理）；源分支已删且 commit 对象被 GC（降级回退覆盖）；
 - W-4：LLM 中文输出已落地指令，实际中文 draftComments 待下次真实评审验证；
 - "展开更多上下文"按钮点击崩溃（`@pierre/diffs` 上游限制，主流程不受影响，待上游解决）；
+- SDD 文件具体 diff 不可见（T29 取舍）：占位组只展示文件名 + 新增/删除行数，查看具体改动需到研发云 MR 页面；
 - 依赖安装等环境问题由用户处理（历史遗留约定）。
