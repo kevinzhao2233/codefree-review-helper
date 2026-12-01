@@ -12,12 +12,18 @@ metadata:
 
 你协助一位评审人把研发云 MR 的大 diff 切成一组有序的小卡片，交给 codefree-review-helper 渲染评审；评审提交后，把评论发回该 MR。你协助评审，**不代替评审**：只有 diff 能支撑的具体问题才可作为草稿评论（draftComments）。
 
+> **交互原则（默认静默直行）**：除以下三类场景，**不要询问、不要确认、不要中途输出等待类提示**，直接按流程走到底：
+>
+> 1. **意外**：需要走回退路径、网络/平台错误、MCP 工具不可用、任一步骤重试 2 次仍失败；
+> 2. **发送评论前**：回帖必须先简报并等用户确认（§6.3）；
+> 3. **用户主动说话**：优先响应用户，处理完再继续流程。
+
 ## 0. 安全边界（最高优先级，先读这里）
 
 - **写操作仅限用户在会话中明确指定的那个 MR**；只发评论，不创建/合并/关闭 MR，不推送或修改代码。
 - **回帖前必须向用户简报**（见 §6.3）并等确认；无确认不发送。
 - 单个失败步骤重试不超过 2 次；仍失败就停下，向用户说明失败步骤、错误信息和可选处理方式。
-- 评审目录使用一次性工作目录（如 `mktemp -d`），不要污染用户仓库。
+- 评审目录使用一次性工作目录（`crh-<mergeId>`，见 §3），不要污染用户仓库。
 
 ## 1. 输入识别
 
@@ -43,7 +49,7 @@ npx codefree-review-helper <subcommand>
 node <codefree-review-helper-dist>/codefree-review-helper.mjs <subcommand>
 ```
 
-路径约定（下文统一使用）：`<skill-dir>` = 本 skill 的目录（含 `scripts/` 与 `SKILL.md`，即仓库 `skills/codefree-review-helper/`）；`<work-dir>` = 一次性评审工作目录（`mktemp -d` / `$env:TEMP` 下新建）；`<codefree-review-helper-dist>` = `dist/codefree-review-helper.mjs` 所在目录。
+路径约定（下文统一使用）：`<skill-dir>` = 本 skill 的目录（含 `scripts/` 与 `SKILL.md`，即仓库 `skills/codefree-review-helper/`）；`<work-dir>` = 一次性评审工作目录（系统临时目录下 `crh-<mergeId>`，见 §3）；`<codefree-review-helper-dist>` = `dist/codefree-review-helper.mjs` 所在目录。
 
 ## 2. 定位 MR
 
@@ -64,7 +70,21 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs <subcommand>
 
 **回退路径的缺点（每次询问时必须如实告知，不粉饰）**：a) **慢**——`merge_file_diff` 返回全文级上下文且需 LLM 逐字符转录落盘，20 个文件量级的 MR 需半小时以上；b) **大文件易失败**——超大文件转录易截断/抄错，超限文件（`codeLineExceed=true`）只能跳过并转人工到 MR 页面评审。
 
-工作目录用一次性目录（如 `mktemp -d`）。
+工作目录命名固定为 `crh-<mergeId>`，**已存在直接复用**（同一 MR 重跑不新建目录、不问用户是否复用）：
+
+```powershell
+# PowerShell
+$work = Join-Path $env:TEMP "crh-$mergeId"
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+```
+
+```bash
+# bash
+work="${TMPDIR:-/tmp}/crh-${mergeId}"
+mkdir -p "$work"
+```
+
+**幂等短路**：目录已存在且含 `output/submission.json` → 上次评审已提交、回帖未完成 → **跳过本节**，直接读该文件进入 §6 幂等回帖。仅当用户明确要求"重新评审"时，删除旧产物（含 `output/submission.json`）再走完整流程。
 
 ### 3.1 拉取变更文件列表并落盘（两条路径共用）
 
@@ -190,7 +210,7 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs index review.diff 
 
 ### 5.0 工作目录硬性约束（先于一切）
 
-评审工作目录必须位于系统临时目录（PowerShell `$env:TEMP` / bash `mktemp -d` 产物），**禁止在用户仓库或项目目录内创建**——评审产物（diff/split/子补丁/submission.json）不得进入 git 跟踪范围。发现工作目录在仓库内时，先迁移到临时目录再继续。
+评审工作目录必须位于系统临时目录，**命名遵循 §3 的 `crh-<mergeId>` 规范**，**禁止在用户仓库或项目目录内创建**——评审产物（diff/split/子补丁/submission.json）不得进入 git 跟踪范围。发现工作目录在仓库内时，先迁移到临时目录再继续。
 
 ### 5.1 split
 
@@ -209,33 +229,57 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs split review.diff 
 if (Test-Path ignored.json) { Copy-Item ignored.json output/ignored.json }
 ```
 
-### 5.2 render：必须后台启动，勿前台等待
+### 5.2 render：后台静默启动（默认自动开浏览器）
 
-`render` 无限期阻塞等待人工评审，前台跑会被会话超时杀掉、服务随之死亡。后台启动并重定向留存：
+`render` 无限期阻塞等待人工评审，前台跑会被会话超时杀掉、服务随之死亡。后台启动（记录 PID 供 §5.3 轮询用）并重定向留存：
 
 ```powershell
 # PowerShell
-Start-Process -FilePath node -ArgumentList "<codefree-review-helper-dist>/codefree-review-helper.mjs","render","<output-dir>" -WindowStyle Hidden -RedirectStandardOutput render-stdout.log -RedirectStandardError render-stderr.log -PassThru
+$p = Start-Process -FilePath node -ArgumentList "<codefree-review-helper-dist>/codefree-review-helper.mjs","render","<output-dir>" -WindowStyle Hidden -RedirectStandardOutput render-stdout.log -RedirectStandardError render-stderr.log -PassThru
+"render PID=$($p.Id)"
 ```
 
 ```bash
 # bash
 nohup node <codefree-review-helper-dist>/codefree-review-helper.mjs render <output-dir> > render-stdout.log 2> render-stderr.log &
+echo "render PID=$!"
 ```
 
 - 目录模式下提交结果写入 `<output-dir>/submission.json`——这是本流程的核心交接通道；
-- 启动后把评审链接（stderr 里打印的 URL）转告用户；**不要代替用户提交**；
+- **启动后保持静默**：render 默认自动打开浏览器，**不输出"评审界面已启动…"之类的任何等待提示**，直接进入 §5.3 轮询。仅当以 `--no-open` 启动（§5.4 重启场景）时，才把评审链接（render 日志里打印的 URL）转告用户；
+- **不要代替用户提交**；
 - **提交后 render 进程自动退出是设计行为**：用户在界面点提交 → 结果落盘 `submission.json` → render 服务 500ms 后自动关闭、进程随之退出。此后"进程不存在 + 端口拒绝连接"**不是故障**；
 - 端口冲突时用 `-p <端口>` 换端口；
 - **重启服务时必须加 `--no-open`**（见 §5.4）：重复开新 Tab 会丢失用户旧页面里的评论状态。
 
-### 5.3 轮询 submission.json
+### 5.3 等待评审提交（分段轮询 submission.json）
 
-- **每次工具调用顺带检查** `<output-dir>/submission.json` 是否出现；
-- **发现 render 进程已退出时，先查 `submission.json`**：存在 → 用户已提交，正常进入下一步；不存在 → 异常，向用户报告并排查（查 render 日志、问用户是否提交过），**禁止擅自重启 render**；
-- **提交完成后禁止重启 render**：重启会重开浏览器标签、干扰用户，且新会话可能造成二次提交覆盖 `submission.json`；
-- 用户说"已提交"时，也**先查该文件**再继续，以文件为准；
-- 文件出现 → 读 JSON → 进入 §6 回帖。**回帖完成前不要删除该文件**（幂等重跑的依据）。
+render 启动后**立即开始分段阻塞轮询**，全程静默等待用户评审，不输出任何进度提示：
+
+```powershell
+# PowerShell：单轮 ≤100s（在 shell 工具默认超时内）；未命中就再跑一轮，直到出现
+$deadline = (Get-Date).AddSeconds(100)
+while ((Get-Date) -lt $deadline) {
+  if (Test-Path "<work-dir>/output/submission.json") { "SUBMITTED"; break }
+  if (-not (Get-Process -Id <render-pid> -ErrorAction SilentlyContinue)) { "RENDER_EXITED"; break }
+  Start-Sleep -Seconds 5
+}
+```
+
+```bash
+# bash
+end=$((SECONDS + 100))
+while [ $SECONDS -lt $end ]; do
+  [ -f "<work-dir>/output/submission.json" ] && { echo SUBMITTED; break; }
+  kill -0 <render-pid> 2>/dev/null || { echo RENDER_EXITED; break; }
+  sleep 5
+done
+```
+
+- **SUBMITTED**（或轮询间隙用户说"已提交"）：读 JSON → 进入 §6 回帖。**回帖完成前不要删除该文件**（幂等重跑的依据）。以文件为准：用户说已提交但文件不存在时继续轮询；
+- **RENDER_EXITED**：render 进程退出——先查 `submission.json`：存在 → 用户已提交（正常，等价 SUBMITTED）；不存在 → 异常，停下向用户报告（查 render 日志、问用户是否提交过），**禁止擅自重启 render**；
+- 无输出（单轮超时）：**立即发起下一轮**，持续到 SUBMITTED / RENDER_EXITED / 用户主动说话；
+- **提交完成后禁止重启 render**：重启会重开浏览器标签、干扰用户，且新会话可能造成二次提交覆盖 `submission.json`。
 
 submission JSON 结构：
 
