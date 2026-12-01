@@ -17,8 +17,8 @@
 //   --repo        必填：本地仓库路径（在该仓库执行 git 命令）
 //   --base        必填：diff 基线 = get_mr_info.targetCommitId（**不得**用 startSourceCommitId）
 //   --head        必填：MR head = get_mr_info.resourceCommitId
-//   -o            可选：输出 review.diff（生成全量 diff 后按段过滤 ignored 文件）；
-//                 同目录另落盘 ignored.json（[{ file, add, del }]，render 底部占位组用）
+//   -o            可选：输出 review.diff（生成全量 diff 后按段过滤 ignored/SDD 文件）；
+//                 同目录另落盘 ignored.json（[{ file, add, del, kind }]，render 占位组用）
 //
 // 退出码：0 对账通过；1 参数/读取/git/一致性/对账失败。
 // 成功时 stdout 一行 JSON 摘要；match=false 时摘要含 missing[]/extra[]/lineMismatch[]
@@ -31,7 +31,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isIgnoredFile } from "./lib/ignore-rules.mjs";
+import { isIgnoredFile, isSddFile } from "./lib/ignore-rules.mjs";
 
 function fail(msg) {
   console.error(`check-diff: ${msg}`);
@@ -156,8 +156,9 @@ for (const line of numstatRaw.split("\n")) {
 // ---------------------------------------------------------------------------
 // 4. 对账（不轻信，三层）：对象存在（§3 已查）→ 文件集全等 → 每文件行数全等
 // ---------------------------------------------------------------------------
-const kept = entries.filter((e) => !isIgnoredFile(e.fileName));
-const ignoredEntries = entries.filter((e) => isIgnoredFile(e.fileName));
+const genericEntries = entries.filter((e) => !isSddFile(e.fileName) && isIgnoredFile(e.fileName));
+const sddEntries = entries.filter((e) => isSddFile(e.fileName));
+const kept = entries.filter((e) => !isSddFile(e.fileName) && !isIgnoredFile(e.fileName));
 
 const missing = [];
 const extra = [];
@@ -196,7 +197,7 @@ for (const e of kept) {
 
 const keptSet = new Set(kept.map((e) => e.fileName));
 for (const file of gitStats.keys()) {
-  if (!isIgnoredFile(file) && !keptSet.has(file)) extra.push(file);
+  if (!isIgnoredFile(file) && !isSddFile(file) && !keptSet.has(file)) extra.push(file);
 }
 
 const match = missing.length === 0 && extra.length === 0 && lineMismatch.length === 0;
@@ -255,19 +256,29 @@ if (outFileRaw) {
     if (s.file === null) fail(`无法解析 diff 段文件名: ${s.lines[0]}`);
   }
 
-  const outSegments = segments.filter((s) => !isIgnoredFile(s.file));
+  const outSegments = segments.filter((s) => !isIgnoredFile(s.file) && !isSddFile(s.file));
   // split 的尾空串保留了 full 的末尾换行；join 恢复原换行，仅在缺失时补一个（防双换行）
   const body = outSegments.map((s) => s.lines.join("\n")).join("\n");
   writeFileSync(outFile, body.endsWith("\n") ? body : `${body}\n`, "utf8");
   rmSync(fullFile, { force: true });
 
-  // 只读占位组清单（与回退路径 to-diff.mjs 行为一致：无忽略文件也落盘空数组）
+  // 只读占位组清单（与回退路径 to-diff.mjs 行为一致：无忽略文件也落盘空数组）。
+  // 两类分流各带 kind，render 按 kind 分组追加占位组（SDD 组在前，见 design.md §3.3）。
   ignoredOutFile = join(dirname(outFile), "ignored.json");
-  const ignoredMeta = ignoredEntries.map((e) => ({
-    file: e.fileName,
-    add: e.addLines ?? 0,
-    del: e.delLines ?? 0,
-  }));
+  const ignoredMeta = [
+    ...genericEntries.map((e) => ({
+      file: e.fileName,
+      add: e.addLines ?? 0,
+      del: e.delLines ?? 0,
+      kind: "generic",
+    })),
+    ...sddEntries.map((e) => ({
+      file: e.fileName,
+      add: e.addLines ?? 0,
+      del: e.delLines ?? 0,
+      kind: "sdd",
+    })),
+  ];
   writeFileSync(ignoredOutFile, JSON.stringify(ignoredMeta, null, 2) + "\n", "utf8");
 }
 
@@ -277,7 +288,8 @@ if (outFileRaw) {
 console.log(
   JSON.stringify({
     files: entries.length,
-    ignored: ignoredEntries.map((e) => e.fileName),
+    ignored: genericEntries.map((e) => e.fileName),
+    sddIgnored: sddEntries.map((e) => e.fileName),
     binary,
     missing,
     extra,

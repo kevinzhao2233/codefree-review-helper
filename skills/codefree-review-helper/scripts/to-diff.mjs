@@ -8,19 +8,20 @@
 //   <data-dir>/diffs/<i>.json      按 manifest 合并后顺序、第 i 个文件的 merge_file_diff 完整返回（i 从 0 起）
 //
 // 输出：stdout 一行 JSON 摘要；-o 指定时另写 unified diff 文件。
-// 摘要含 files / skipped（codeLineExceed 跳过的文件）/ ignored（固定跳过的文件）/
+// 摘要含 files / skipped（codeLineExceed 跳过）/ ignored（通用大文件）/ sddIgnored（SDD 固定文件）/
 // expectedAdd / expectedDel / actualAdd / actualDel / match。match=false 时退出码 1。
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isIgnoredFile } from "./lib/ignore-rules.mjs";
+import { isIgnoredFile, isSddFile } from "./lib/ignore-rules.mjs";
 
 // ---------------------------------------------------------------------------
-// 固定跳过规则（pnpm-lock.yaml 等 lock 文件、.vscode/*、.idea/* 等编辑器配置）已抽到
-// 共享模块 ./lib/ignore-rules.mjs（与主路径 check-diff.mjs 共用，保证两条路径对
-// "哪些文件进 review.diff"判断一致）。命中即跳过：不进 review.diff、不做 AI 分析。
-// 注意：SDD 过程文档（docs/sdd-state.yaml、docs/prd-index.md、docs/specs/**）
-// **不在此列**——必须出现在 diff 与评审页面上，仅由 SKILL 指令约束不生成 AI 评论。
+// 文件分流规则已抽到共享模块 ./lib/ignore-rules.mjs（与主路径 check-diff.mjs 共用，
+// 保证两条路径对"哪些文件进 review.diff"判断一致），分三类（design.md §3.2.3）：
+//   1. 正常文件     → 进 review.diff；
+//   2. 通用大文件   → isIgnoredFile（lock/编辑器配置），ignored.json（kind=generic）；
+//   3. SDD 规范文件 → isSddFile（docs/sdd-state.yaml、prd-index.md、specs/*/adrs|api|items），
+//                     ignored.json（kind=sdd）——物理隔离，agent 无机会为其生成评论。
 // ---------------------------------------------------------------------------
 
 function fail(msg) {
@@ -61,6 +62,7 @@ if (entries.length === 0) fail("合并后的 dataList 为空（MR 无变更文�
 const out = [];
 const skipped = [];
 const ignored = [];
+const sddIgnored = [];
 const ignoredMeta = [];
 let expectedAdd = 0;
 let expectedDel = 0;
@@ -70,16 +72,28 @@ let actualDel = 0;
 for (let i = 0; i < entries.length; i++) {
   const e = entries[i];
 
-  // 固定跳过：通用大文件 / 编辑器配置（lock、.vscode 等）——体积大、无评审价值，
-  // 不进 review.diff。保留原 index，保证 diffs/<i>.json 命名与 manifest 顺序一致。
-  // 不"凭空丢弃"：把 { file, add, del } 记入 ignoredMeta，最终落盘 ignored.json，
-  // 由 render 在评审界面底部展示为"仅展示·不评审"的占位组（见 design.md T24）。
+  // SDD 规范文件：物理隔离（不进 review.diff / index），只记入 ignored.json（kind=sdd）。
+  if (isSddFile(e.fileName)) {
+    sddIgnored.push(e.fileName);
+    ignoredMeta.push({
+      file: e.fileName,
+      add: e.addLines ?? 0,
+      del: e.delLines ?? 0,
+      kind: "sdd",
+    });
+    continue;
+  }
+
+  // 通用大文件 / 编辑器配置（lock、.vscode 等）——体积大、无评审价值，不进 review.diff。
+  // 保留原 index，保证 diffs/<i>.json 命名与 manifest 顺序一致。不"凭空丢弃"：把
+  // { file, add, del } 记入 ignored.json，由 render 展示为"仅展示·不评审"占位组（T24）。
   if (isIgnoredFile(e.fileName)) {
     ignored.push(e.fileName);
     ignoredMeta.push({
       file: e.fileName,
       add: e.addLines ?? 0,
       del: e.delLines ?? 0,
+      kind: "generic",
     });
     continue;
   }
@@ -185,6 +199,7 @@ const summary = {
   files: entries.length,
   skipped,
   ignored,
+  sddIgnored,
   ignoredOutFile: ignoredOutFile ? resolve(ignoredOutFile) : null,
   expectedAdd,
   expectedDel,
