@@ -225,12 +225,15 @@ nohup node <codefree-review-helper-dist>/codefree-review-helper.mjs render <outp
 
 - 目录模式下提交结果写入 `<output-dir>/submission.json`——这是本流程的核心交接通道；
 - 启动后把评审链接（stderr 里打印的 URL）转告用户；**不要代替用户提交**；
+- **提交后 render 进程自动退出是设计行为**：用户在界面点提交 → 结果落盘 `submission.json` → render 服务 500ms 后自动关闭、进程随之退出。此后"进程不存在 + 端口拒绝连接"**不是故障**；
 - 端口冲突时用 `-p <端口>` 换端口；
 - **重启服务时必须加 `--no-open`**（见 §5.4）：重复开新 Tab 会丢失用户旧页面里的评论状态。
 
 ### 5.3 轮询 submission.json
 
 - **每次工具调用顺带检查** `<output-dir>/submission.json` 是否出现；
+- **发现 render 进程已退出时，先查 `submission.json`**：存在 → 用户已提交，正常进入下一步；不存在 → 异常，向用户报告并排查（查 render 日志、问用户是否提交过），**禁止擅自重启 render**；
+- **提交完成后禁止重启 render**：重启会重开浏览器标签、干扰用户，且新会话可能造成二次提交覆盖 `submission.json`；
 - 用户说"已提交"时，也**先查该文件**再继续，以文件为准；
 - 文件出现 → 读 JSON → 进入 §6 回帖。**回帖完成前不要删除该文件**（幂等重跑的依据）。
 
@@ -239,9 +242,11 @@ submission JSON 结构：
 - `comments[]`：最终评论（用户自己的 + 接受的草稿），字段 `file / line / side / body`；
 - `draftComments[]`：各草稿的 accepted / rejected / pending 状态。
 
-### 5.4 评审提交失败 / 服务停止
+### 5.4 评审提交失败 / 服务异常停止
 
-用户报"提交失败"、或界面显示"评审提交失败"提示时，按以下顺序重启：
+**触发条件仅限**：用户报"提交失败"、或界面显示"评审提交失败"提示、或 render 进程退出且 `submission.json` **不存在**（§5.3）。用户已提交（`submission.json` 出现）后的进程退出属正常（§5.2），**不走本节**。
+
+按以下顺序重启：
 
 1. **先删旧 submission.json**（防重启后读到旧评审）；
 2. 确认旧 render 进程已退出、端口未被占用（`Get-Process node` / `ps`），或直接用 `-p` 换端口；
