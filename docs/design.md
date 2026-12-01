@@ -9,7 +9,7 @@
 把大型 PR/MR diff 按 LLM 分组切成有序、可评审的子补丁，配套本地浏览器评审界面；评审提交后由 agent 把评论发回研发云 MR。
 
 - 主场景：研发云 MR 评审（输入 MR 链接或 `repoFullName + mergeId`）；
-- 兜底：本地仓库 diff、直接提供 `.diff` 文件；
+- 次场景：本地仓库 diff、直接提供 `.diff` 文件；
 - 非目标：不做服务端/多用户模式；不创建/合并/关闭 MR；不推送代码；
 - **仅限 CodeFree 环境**：skill 与工具面向 CodeFree 会话（本地 CLI），其他 agent 软件不提供支持。
 
@@ -17,13 +17,18 @@
 
 ```
 用户："帮我 review 这个 MR：<链接 / repoFullName+mergeId>"
-  ① 定位 MR ──── 研发云 MCP：get_mr_info（标题/状态/分支/repoFullName）
-  ② 获取 diff ── merge_file_changes（分页）→ merge_file_diff 逐文件
-                 → scripts/save-raw.mjs 原样落盘（校验）→ scripts/to-diff.mjs 转 unified diff → review.diff
+  ① 定位 MR ──── 研发云 MCP：get_mr_info（标题/状态/分支/repoFullName/targetCommitId/resourceCommitId）
+  ② 获取 diff ── 双路径（自动选择，见 §3.2）：
+       主路径（本地有该 MR 的仓库 clone）：manifest 落盘（save-raw，量小）
+         → git fetch 源分支 → scripts/check-diff.mjs（numstat 对账 + 过滤 ignored + 生成 review.diff）
+       回退路径（fetch 失败 / 对账失败）：MCP 逐文件
+         → merge_file_changes（分页）→ merge_file_diff 逐文件
+         → scripts/save-raw.mjs 强制原样落盘（校验）→ scripts/to-diff.mjs 转 unified diff → review.diff
+       两条路径产物一致：review.diff + ignored.json（同目录）
   ③ 索引 ─────── codefree-review-helper index review.diff > pr.index.txt
   ④ 切分 ─────── CodeFree 按 references/split.md 生成 split.json（groups + draftComments）
   ⑤ 验证渲染 ─── codefree-review-helper split review.diff split.json -o output/
-                 → render output/（后台，浏览器评审界面）
+                  → render output/（后台，浏览器评审界面）
   ⑥ 评审提交 ─── 用户浏览器逐组评审 → output/submission.json 落盘（agent 轮询）
   ⑦ 回帖 ─────── 研发云 MCP：去重（marker）→ additions 行内 → 失败/deletions 全局 → 简报
 ```
@@ -36,7 +41,40 @@
 - 一律 `get_mr_info(mergeId)` 直查：**列表接口 status 枚举与实际值失配**（实测 MR 状态 7，按文档枚举 0/1/2 查不到），状态按原始值向用户报告；
 - MR 不存在/无权限（`code 3068`）→ 报错停止。
 
-### 3.2 diff 获取与转换（`scripts/save-raw.mjs` + `scripts/to-diff.mjs`）
+### 3.2 diff 获取与转换：双路径（主路径 = git 直取（强烈建议），回退路径 = MCP 逐文件）
+
+#### 3.2.1 主路径：git 直取（T25 引入，实测 MR 1761298 全链路通过）
+
+**动机（现有 MCP 路径慢的根因，实测确认）**：`merge_file_diff` 返回的是**全文级上下文**——实测某文件实际变更仅 13+/5-，MCP 却返回几乎整个文件（`ab` 数组数百行），数据量比实际变更大 1~2 个数量级；且 MCP 返回必须经 LLM 转录落盘（save-raw stdin 透传），20 个文件的 MR 半小时无法完成。git 直取只输出紧凑 hunk，毫秒级、零转录。
+
+**路径选择（用户确认制，skill 指令层实现）**：
+
+| 场景 | 行为 |
+| --- | --- |
+| 当前工作目录（或用户显式给的路径）是 git 仓库，且 `git remote -v` 某个 remote 的 URL 含 `repoFullName` | 主路径（默认，无需额外确认） |
+| 当前目录不是该 MR 的仓库 | **优先建议用户在 clone 的仓库内执行本评审**（或提供 clone 路径）；用户确无本地 clone → 向用户如实告知回退路径的缺点，**用户确认后**才走回退路径 |
+| 主路径中途失败（fetch×2 / check-diff 一致性失败 / match=false×2） | **禁止自动回退**：停下报告失败步骤与具体原因，向用户告知回退路径的缺点，询问是否回退；用户确认后才回退 |
+
+**回退路径的缺点（每次询问时必须如实告知，不粉饰）**：a) **慢**——`merge_file_diff` 返回全文级上下文且需 LLM 逐字符转录落盘，20 个文件量级的 MR 需半小时以上；b) **大文件易失败**——超大文件转录易截断/抄错，超限文件（`codeLineExceed=true`）只能跳过并转人工到 MR 页面评审。
+
+**主流程**：
+
+1. `get_mr_info(mergeId)` → 取 `repoFullName`、`resourceBranchName`、`targetCommitId`（diff 基线）、`resourceCommitId`（MR head）。**不得用 `startSourceCommitId`**（MR 创建时的旧值）；
+2. 定位本地仓库：优先当前工作目录；不是目标仓库时**优先建议用户切到 clone 仓库内执行（或给出 clone 路径）**；用户确无 clone → 告知回退缺点并经用户确认后走回退路径；
+3. `merge_file_changes` 分页（建议 `pageSize=50` 减页数）→ 每页经 `save-raw.mjs manifest` 落盘 `manifest-<n>.json`（量小，仅文件名+行数+commit 元数据）；
+4. `git fetch <remote> <resourceBranchName>`（在用户仓库执行；仅更新 remote-tracking refs 与对象库，**不动工作区、不 pull/push/checkout**）。源分支头前移无碍——MR 的 `resourceCommitId` 在分支历史里可达（实测已合并 MR 1761298 仍可达）。分支已删时尝试 `git fetch <remote> <resourceCommitId>`（fetch by SHA，不保证成功）；fetch 重试 ≤2 次，**仍失败不自动回退**——报告错误原因、告知回退缺点、经用户确认后才回退；
+5. `node scripts/check-diff.mjs <data-dir> --repo <repo-path> --base <targetCommitId> --head <resourceCommitId> -o review.diff`，脚本做四件事：
+   - **一致性校验**：manifest 所有条目的 `compareCommitId`/`currentCommitId` 必须全等且等于 `--base`/`--head`（不等 → 报错并停止，不猜；经用户确认后才回退）；
+   - **对账（不轻信，三层）**：a) `git cat-file -e` 确认 base/head 对象本地存在；b) `git diff --numstat --no-renames <base>...<head>` 的文件集与 manifest 非 ignored 文件集**全等**（missing/extra 均为空）；c) 每文件 adds/dels 行数与 manifest `addLines`/`delLines` **全等**；
+   - **ignored 分流**：按共享的 IGNORE_GLOBS（§3.2.3）把 lock/编辑器配置文件从 review.diff 剔除，`{ file, add, del }` 记入 `ignored.json`（与 MCP 路径产物一致，render 底部占位组复用 T24 行为）；
+   - **生成 review.diff**：`git -c core.quotepath=false diff --no-renames <base>...<head> --output=<full.diff>`（**必须用 git 原生 `--output`，禁止 PowerShell 管道 `| Out-File`——实测 UTF-8 输出被按 GBK 解码产生 mojibake**；`--output` 由 git 直接写文件，零编码转换），再按 `diff --git` 边界切分、过滤 ignored 文件后拼出 `review.diff`；
+   - stdout 一行 JSON 摘要 `{ files, ignored[], binary[], missing[], extra[], lineMismatch[], expectedAdd, expectedDel, actualAdd, actualDel, match }`；`match=false` 退出码 1 并列明每个不一致文件的 expected/actual。binary 文件（numstat 为 `-`）单独列入 `binary[]` 提示人工关注，行数不参与对账；
+   - `match=false` 重试 ≤2 次（重 fetch/核对 manifest 落盘）仍失败 → **不自动回退**——列出全部差异明细，经用户确认后才回退；
+6. `match=true` → CLI `index`（§3 索引步骤）→ 后续与现有流程完全一致。
+
+**实测关键数据（MR 1761298，fzp-next，已合并）**：manifest 2 文件 `docs/sdd-state.yaml`(+18/-13)、`approval.tsx`(+13/-5)；`merge-base(target, resource) = targetCommitId`；git diff hunk 行号与 MCP hunk（66-71→66-74 / 73-83→76-91 / 127-133→135-141）逐项全等；CLI index 49 条变更 = 31+18 零误差。
+
+#### 3.2.2 回退路径：MCP 逐文件（现状保留，SKILL.md 现有 §3 MCP 流程不变）
 
 `merge_file_diff` 返回 **Gerrit 风格结构化 JSON**（`ab`/`a`/`b` 行数组 + `hunk` 行号），不是文本 diff。转换算法（实测 440/440 行对账通过）：
 
@@ -52,9 +90,13 @@ to-diff 转换（实测 440/440 行对账通过）：
 
 要点：`pageSize` 默认 10 按分页循环取全量；`codeLineExceed=true`（超限截断）的文件跳过并提示人工评审；空 MR 报错停止。
 
-**通用大文件（只读占位组）**：`to-diff.mjs` 内置固定跳过规则（`pnpm-lock.yaml` 等 lock 文件、`.vscode/*`、`.idea/*` 等编辑器配置），体积大、无评审价值，**不进 review.diff、不做 AI 分析**（省 `merge_file_diff` 请求，不进索引）。但它不再被"凭空丢弃"：`to-diff.mjs` 把这些文件的 `{ file, add, del }` 信息单独落盘为 `ignored.json`；skill 流程把该清单拷入 `output/`；`render` 读取后在子补丁列表**最底部**追加一个"仅展示·不评审"的占位组。评审界面以**文件占位条目（文件名 + 变更行数）**展示该组，不渲染 diff、不提供评论/评审入口，保证用户提交的文件在界面上一一可对账（T24）。
+#### 3.2.3 双路径统一的文件分流与共享忽略规则
 
-**SDD 规范文件保留但跳过 AI 评论**：SDD 数字员工产生的过程文档（`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*`）属配置文件，**照常拉 diff、出现在评审页面**，但 skill 指令要求不对其生成 `draftComments`（见 SKILL.md §4）。
+两条路径对"哪些文件进 review.diff"的判断必须一致，由共享模块保证：
+
+- **共享忽略规则**：IGNORE_GLOBS 从 `to-diff.mjs` 抽到 `skills/codefree-review-helper/scripts/lib/ignore-rules.mjs`（导出 `IGNORE_GLOBS`、`isIgnoredFile`），`to-diff.mjs`（回退路径）与 `check-diff.mjs`（主路径）共同引用；该文件随 npm 包 `files` 中的 `skills/` 一并发布；
+- **通用大文件（只读占位组，T24）**：固定跳过规则（`pnpm-lock.yaml` 等 lock 文件、`.vscode/*`、`.idea/*` 等编辑器配置），体积大、无评审价值，**不进 review.diff、不做 AI 分析**。但不"凭空丢弃"：跳过文件的 `{ file, add, del }` 信息单独落盘为 `ignored.json`（与 review.diff 同目录）；skill 流程把该清单拷入 `output/`；`render` 读取后在子补丁列表**最底部**追加一个"仅展示·不评审"的占位组，以**文件占位条目（文件名 + 变更行数）**展示，不渲染 diff、不提供评论/评审入口，保证用户提交的文件在界面上一一可对账；
+- **SDD 规范文件保留但跳过 AI 评论**：SDD 数字员工产生的过程文档（`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*`）属配置文件，**不**在忽略规则内——照常拉 diff、出现在评审页面；但 skill 指令要求不对其生成 `draftComments`（见 SKILL.md §4）。
 
 ### 3.3 切分与浏览器评审
 
@@ -101,7 +143,9 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 - 写操作（发评论）仅限用户在会话中明确指定的 MR；
 - 不创建/合并/关闭 MR，不推送代码，不修改仓库内容。
 
-## 4. 实测关键结论（研发云 MCP，fzp-next MR 1735339，2026-11-17/18）
+## 4. 实测关键结论（研发云 MCP）
+
+### 4.1 fzp-next MR 1735339（2026-11-17/18）
 
 - `merge_file_diff` 返回结构化 JSON（转换器已覆盖 E/A/空文件三种类型）；
 - `merge_request_list` status 枚举失配 → 定位一律 `get_mr_info` 直查；
@@ -109,6 +153,16 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 - 行内评论落点实测正确（服务端回查 startLine 与 submission 一致，marker 落库）；
 - 不存在的 mergeId → `code 3068`；
 - 界面 bug：`expandUnchanged: true` 触发 `@pierre/diffs` 的 `loadDiffFiles is required` 崩溃，已改 `false` 规避；"展开更多上下文"按钮仍会崩（上游库限制，不阻塞主流程）。
+
+### 4.2 git 直取主路径可行性（fzp-next MR 1761298，已合并，2026-11-26/27）
+
+- `get_mr_info` 提供 `targetCommitId`（diff 基线）/ `resourceCommitId`（MR head）/ `resourceBranchName`；`startSourceCommitId` 是 MR 创建时的旧值，**不得用作 diff 端点**；
+- `merge_file_changes` 每文件条目提供 `compareCommitId`/`currentCommitId`（diff 窗口）+ `addLines`/`delLines`，实测与 `get_mr_info` 的 target/resource 一致；
+- 已合并 MR 的 `resourceCommitId` 在远端源分支历史里**仍可达**（源分支头前移到 `9070c54a` ≠ MR 的 `0b47ea0d`，但对象可达）——**必须用 commitId 定位，禁止用分支头**；
+- `git diff <target>...<resource>` 与研发云 MR diff 语义逐项全等：文件集、+31/-18 行数、hunk 行号（66-71→66-74 / 73-83→76-91 / 127-133→135-141）；CLI index 49 条变更零误差；
+- `merge_file_diff` 返回**全文级上下文**（实测 approval.tsx 变更 13+/5-，返回含几乎整个文件）——这是 MCP 逐文件路径慢的根因（数据量差 1~2 个数量级 + LLM 转录）；
+- 编码坑：PowerShell 管道 `git diff | Out-File -Encoding utf8NoBOM` 产生 mojibake（UTF-8 输出按 console GBK 解码）；**必须 `git -c core.quotepath=false diff --output=<file>`**（git 原生写文件，零转换；`core.quotepath=false` 防中文文件名转义）；
+- **子 agent 并行方案不采纳**（决策记录）：主路径（git 直取）毫秒级覆盖"本地有仓库"的主场景；回退路径低频且保持现状即可；子 agent 并行（调度 + 转录分散 + 校验开销）复杂度高、收益低，列为后续可选优化（若回退路径高频再考虑）。
 
 ## 5. 评审界面
 
@@ -168,12 +222,26 @@ submission `comments[]`（用户评论 + 已接受草稿）→ 研发云 MCP：
 | T22  | diff 落盘改 save-raw.mjs 透传+校验（杜绝 LLM 转录慢/错；SKILL §3 + design 回填）                                                      | 53a1395           | ✅        |
 | T23  | v1.1.0：通用大文件跳过（to-diff）+ SDD 固定文件保留但跳过 AI 评论 + 侧栏可拖宽（≤720px）+ 去掉提交按钮下文案 + Logo（favicon + 侧栏） | TBD               | 待验收    |
 | T24  | v1.1.0：通用大文件改为"只读占位组"——ignored 清单落盘（ignored.json）+ render 底部占位组 + UI 占位渲染（文件名+行数，不评审）          | TBD               | 待验收    |
+| T25  | git 直取主路径：可行性实测（MR 1761298，§4.2 回填）+ 双路径设计（§2/§3.2 改写）                                                          | TBD               | 待评审    |
+| T26  | `scripts/check-diff.mjs`（一致性校验 + numstat 三层对账 + ignored 分流 + `--output` 生成 review.diff）+ IGNORE_GLOBS 抽共享模块 `scripts/lib/ignore-rules.mjs`（to-diff 改引，行为不变） | TBD               | 待做      |
+| T27  | SKILL.md §3 双路径改写：主路径（get_mr_info → manifest 落盘 → fetch → check-diff → index）+ 回退路径（现 §3.1-3.3 原样保留）+ 用户确认制降级规则（优先建议 clone 仓库内执行；回退前告知回退缺点并经确认） | TBD               | 待做      |
+| T28  | 端到端验收（T26+T27 完成后）：真实 MR 走主路径全链路（fetch → check-diff match:true → index → split → render），AC 见 §8.1                | TBD               | 待做      |
+
+### 8.1 T26-T28 验收标准（AC）
+
+- **AC-1 主路径正确性**：fzp-next MR 1761298（已合并）走主路径：check-diff `match:true`，review.diff 文件集与行数和 MCP manifest 全等（`docs/sdd-state.yaml` +18/-13、`approval.tsx` +13/-5），CLI index 49 条变更，与 MCP 路径产物语义一致；
+- **AC-2 ignored 分流**：构造含 lock 文件改动的场景（本地 fixture 仓库或真实 MR），lock 文件不出现在 review.diff，`ignored.json` 含 `{ file, add, del }`；`to-diff.mjs` 改引共享模块后回退路径行为不变（ignored 清单与改造前一致）；
+- **AC-3 不轻信**：构造 manifest 与 git 不一致的 fixture（行数错 1 / 缺文件 / 多文件），check-diff 退出码 1，stdout 摘要精确列出 `missing[]`/`extra[]`/`lineMismatch[]`（含文件名与 expected/actual）；
+- **AC-4 编码**：diff 内中文内容与中文文件名无 mojibake（`--output` 生成，UTF-8）；
+- **AC-5 降级（用户确认制）**：SKILL.md 指令含降级确认规则——非 clone 仓库场景**优先建议用户在 clone 的仓库内执行**；回退（无本地 clone / fetch 失败×2 / 一致性失败 / match=false×2）**禁止自动降级**，必须先告知回退缺点（慢：MCP 全文级返回 + LLM 转录，20 文件半小时级；大文件易失败：超限文件只能跳过转人工）**并经用户确认**；回退路径流程不回归；
+- **AC-6 质量**：`vp test` 全绿；`vp check` 通过；`knip`/`depcruise` 无新增违规；`pack:dry-run` 含 `skills/**/check-diff.mjs`、`skills/**/lib/ignore-rules.mjs`。
 
 质量基线：`vp test` 用例全绿；lint 全链通过（vp check + knip + depcruise 无违规）；`pack:dry-run` 包内容验证通过（name/version/bin/files/exports/四类产物）。
 
 ## 9. 遗留项
 
-- 未实测场景（留待真实 MR）：已合并/已关闭 MR 的评审与回帖；deletions 侧全局评论；行内失败降级全局；空评论不调写接口；`codeLineExceed=true` 超限文件行为；
+- 未实测场景（留待真实 MR）：已关闭 MR 的评审与回帖；deletions 侧全局评论；行内失败降级全局；空评论不调写接口；`codeLineExceed=true` 超限文件行为；
+- git 直取主路径未实测场景：binary 文件（numstat 为 `-`）在研发云 manifest 中的 addLines/delLines 表现；MR 评审过程中 target 分支前移导致 manifest 逐文件 `compareCommitId` 不一致的极端场景（当前按"一致性校验失败 → 降级回退"处理）；源分支已删且 commit 对象被 GC（降级回退覆盖）；
 - W-4：LLM 中文输出已落地指令，实际中文 draftComments 待下次真实评审验证；
 - "展开更多上下文"按钮点击崩溃（`@pierre/diffs` 上游限制，主流程不受影响，待上游解决）；
 - 依赖安装等环境问题由用户处理（历史遗留约定）。
