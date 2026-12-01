@@ -13,44 +13,15 @@
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { isIgnoredFile } from "./lib/ignore-rules.mjs";
 
 // ---------------------------------------------------------------------------
-// 固定跳过规则：通用的大文件 / 编辑器配置——体积大、对评审无信息量，不进 review.diff
-// （下标保留，仅跳过转换）。命中即跳过，不计入对账，进度摘要计入 ignored。
-// 注意：SDD 过程文档（docs/specs、prd-index 等）**不在此列**——它们必须出现在
-// diff 与评审页面上，仅由 SKILL 指令约束不生成 AI 评论。
+// 固定跳过规则（pnpm-lock.yaml 等 lock 文件、.vscode/*、.idea/* 等编辑器配置）已抽到
+// 共享模块 ./lib/ignore-rules.mjs（与主路径 check-diff.mjs 共用，保证两条路径对
+// "哪些文件进 review.diff"判断一致）。命中即跳过：不进 review.diff、不做 AI 分析。
+// 注意：SDD 过程文档（docs/sdd-state.yaml、docs/prd-index.md、docs/specs/**）
+// **不在此列**——必须出现在 diff 与评审页面上，仅由 SKILL 指令约束不生成 AI 评论。
 // ---------------------------------------------------------------------------
-const IGNORE_GLOBS = [
-  "pnpm-lock.yaml",
-  "package-lock.json",
-  "yarn.lock",
-  "bun.lockb",
-  "composer.lock",
-  "Cargo.lock",
-  "poetry.lock",
-  "Gemfile.lock",
-  "Pipfile.lock",
-  "uv.lock",
-  ".vscode/*",
-  ".vscode-server/*",
-  ".idea/*",
-];
-
-/** 把 glob（支持 `*`/`**`）转成正则；`*` 不跨目录段，`**` 跨。 */
-function globToRegExp(glob) {
-  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  // 先处理 `**`（跨目录段），再处理 `*`（不跨目录段）。
-  const pattern = escaped.replace(/\*\*/g, ".*").replace(/\*/g, "[^/]*");
-  return new RegExp(`^${pattern}$`);
-}
-
-const IGNORE_PATTERNS = IGNORE_GLOBS.map(globToRegExp);
-
-/** 文件相对路径（正斜杠）是否命中忽略规则。 */
-function isIgnoredFile(fileName) {
-  const norm = fileName.replace(/\\/g, "/");
-  return IGNORE_PATTERNS.some((re) => re.test(norm));
-}
 
 function fail(msg) {
   console.error(`to-diff: ${msg}`);
