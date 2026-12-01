@@ -126,7 +126,7 @@ EOF
 
    fetch 重试 ≤2 次；仍失败**不自动回退**——报告错误原因、按 §3 开头告知回退缺点、经用户确认后走 §3.3。
 
-2. **对账并生成**（`check-diff.mjs`：一致性校验 → numstat 三层对账 → ignored 分流 → git 原生 `--output` 生成）：
+2. **对账并生成**（`check-diff.mjs`：一致性校验 → numstat 三层对账 → 三类分流 → git 原生 `--output` 生成）：
 
    ```bash
    node <skill-dir>/scripts/check-diff.mjs <work-dir> \
@@ -138,8 +138,10 @@ EOF
    - stdout 摘要 `match: true` 才算通过 → 进 §3.4；
    - `match: false`（exit 1）：摘要的 `missing[]`/`extra[]`/`lineMismatch[]` 列明每个不一致文件与 expected/actual。重试 ≤2 次（重 fetch / 核对 manifest 落盘）仍失败 → **不自动回退**——列出全部差异明细、按 §3 开头告知回退缺点、经用户确认后走 §3.3；
    - `binary[]` 非空：这些文件是二进制（numstat 为 `-`，git 无法生成文本 diff），不出现在评审界面，最终简报中告知用户需人工到 MR 页面查看；
-   - `ignored[]`（lock 文件/编辑器配置）不进 review.diff，`{ file, add, del }` 由脚本落盘 `ignored.json`（与 review.diff 同目录），`render` 在评审界面底部以"仅展示·不评审"占位组列出，保证用户提交的文件在界面上一一可对账；
-   - **SDD 过程文档不在此列**：`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*` 等 SDD 规范固定文件照常进 review.diff（见 §4 的 AI 评论约束）。
+   - **两类文件不进 review.diff**，由脚本落盘到 `ignored.json`（与 review.diff 同目录，元素形如 `{ file, add, del, kind }`）：
+     - `kind="generic"`（摘要 `ignored[]`）：lock 文件 / 编辑器配置；
+     - `kind="sdd"`（摘要 `sddIgnored[]`）：SDD 规范固定文件（`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/**`、`docs/specs/*/api/**`、`docs/specs/*/items/**`）——**物理隔离**：不进 review.diff → 不在 `pr.index.txt` → 你不会有机会为其生成评论；
+       `render` 在评审界面以两个"仅展示·不评审"占位组（SDD 组 + 通用组）列出，保证用户提交的文件在界面上一一可对账。
 
 ### 3.3 回退路径：MCP 逐文件（经用户确认后使用）
 
@@ -159,8 +161,10 @@ EOF
 
 - 若返回 `codeLineExceed: true`：该文件 diff 超限不完整，仍正常落盘（脚本会跳过它并在摘要中列出），最后明确告知用户这些文件需人工到 MR 页面评审。
 - 空文件（`content: []`）正常落盘。
-- **通用大文件（只读占位组）**：`pnpm-lock.yaml` 等 lock 文件与 `.vscode/*`、`.idea/*` 等编辑器配置由 `to-diff.mjs` 自动跳过，**不进 review.diff、不做 AI 分析**。这类文件可不调 `merge_file_diff`（省请求），manifest 命中时直接跳过落盘。`to-diff.mjs` 会把它们的信息（文件名+变更行数）写入 `ignored.json`（与 review.diff 同目录），`render` 在评审界面底部以"仅展示·不评审"占位组列出，保证用户提交的文件在界面上一一可对账。
-- **SDD 过程文档不在此列**：`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*` 等 SDD 规范固定文件**必须**出现在 diff 与评审页面上，只是**不做 AI 评论分析**（见 §4）。它们照常拉 diff、进 review.diff。
+- **两类文件做物理隔离（只读占位组）**，`to-diff.mjs` 自动跳过，**不进 review.diff、不做 AI 分析**，可不调 `merge_file_diff`（省请求），manifest 命中时直接跳过落盘：
+  - **通用大文件**（`kind="generic"`）：`pnpm-lock.yaml` 等 lock 文件、`.vscode/*`、`.idea/*` 等编辑器配置；
+  - **SDD 规范固定文件**（`kind="sdd"`）：`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/**`、`docs/specs/*/api/**`、`docs/specs/*/items/**`——物理隔离，不进 index，你无法为其生成评论。
+    `to-diff.mjs` 把两类文件的信息（文件名+变更行数+kind）写入 `ignored.json`（与 review.diff 同目录），`render` 以两个"仅展示·不评审"占位组列出（SDD 组在前），保证用户提交的文件在界面上一一可对账。
 
 #### 3.3.2 转换与对账
 
@@ -171,7 +175,7 @@ node <skill-dir>/scripts/to-diff.mjs <work-dir> -o review.diff
 脚本做的事：合并 manifest 分页 → 尾部空串修正（研发云会把文件末尾换行塞成 `b`/`ab` 尾部 `""`）→ 顺序指针遍历生成带行号的 hunk → 按 diffType 补文件头外壳 → 与 `addLines`/`delLines` 对账。
 
 - stdout 摘要 `match: true` 才算通过；`match: false` 时**不要手工修补 review.diff**。落盘已由 save-raw.mjs 保证是合法 JSON，此时多为**内容级不完整**（文件被截断/摘抄/抄错字段）——回到 §3.3.1 用 save-raw 重新原样落盘后再重跑（≤2 次）；
-- `skipped`（超限）与 `ignored`（通用大文件）非空时在最终简报中列明对应的文件。
+- `skipped`（超限）、`ignored`（通用大文件）与 `sddIgnored`（SDD 规范文件）非空时，在最终简报中列明对应的文件。
 
 ### 3.4 索引校验（两条路径共用）
 
@@ -192,7 +196,9 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs index review.diff 
    - `rewrites` 可选（实验特性）：组级 `[{ changes, title?, rewrite }]`，评审界面把被覆盖的变更行原位替换为等价且更聚焦的 Markdown 表达，代码始终一键可达。仅当用户要求 rewrites 时生成；用户自带 rewrite 提示词时优先遵循，否则按 [references/rewrite.md](references/rewrite.md) 的规范生成；
    - **输出语言**：`description`、`draftComments[].body` 与 `rewrites[].rewrite`/`title` 用简体中文（代码标识符、命令、API 名等专有名词保持原文）。
 
-**SDD 规范固定文件不生成 AI 评论**：SDD 数字员工产生的过程文档（固定位置：`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/*`、`docs/specs/*/api/*`、`docs/specs/*/items/*`）属于配置文件，仍会出现在 diff 与评审页面中，但**不对它们生成 `draftComments`，不做内容级 AI 评论分析**。这类文件正常参与分组（保证 diff 完整覆盖），组 `description` 可标注为"SDD 规范文件"；仅当 diff 中存在与 SDD 配置直接冲突（如字段/结构明显错误）时才例外，并先向用户说明。
+**SDD 规范固定文件（兜底约束）**：SDD 过程文档（`docs/sdd-state.yaml`、`docs/prd-index.md`、`docs/specs/*/adrs/**`、`docs/specs/*/api/**`、`docs/specs/*/items/**`）已由 §3 的脚本**物理隔离**——不进 review.diff，`pr.index.txt` 里不会有它们的变更编号，你**无法**为其生成 `draftComments`。
+
+若因手工介入（如用户自带 diff 文件）它们仍出现在 index 中：**一律不生成 `draftComments`，不做内容级 AI 评论分析，不存在任何例外**（曾因"字段/结构明显错误"的例外条款失控，实测 MR 1747319 有 4 条草稿全部锚在 SDD 文件上）。这类变更正常参与分组以保证 diff 完整覆盖，组 `description` 只写"SDD 规范文件（仅展示）"，不描述内容。
 
 ```json
 {
@@ -220,7 +226,7 @@ node <codefree-review-helper-dist>/codefree-review-helper.mjs split review.diff 
 
 `split` 自带组合验证（子 patch 按序应用 == 原 diff）。失败时按报错修正 `split.json` 重试（≤2 次）。
 
-**传递只读占位组清单**：若 review.diff 同目录有 `ignored.json`（通用大文件清单：主路径由 `check-diff.mjs` 生成、回退路径由 `to-diff.mjs` 生成），把它拷入 `output/`，`render` 才会在评审界面底部列出这些"仅展示·不评审"文件。无 `ignored.json` 时跳过本步。
+**传递只读占位组清单**：若 review.diff 同目录有 `ignored.json`（含两类：`kind="generic"` 通用大文件、`kind="sdd"` SDD 规范文件；主路径由 `check-diff.mjs` 生成、回退路径由 `to-diff.mjs` 生成），把它拷入 `output/`，`render` 才会在评审界面列出两个"仅展示·不评审"占位组（SDD 组在前）。无 `ignored.json` 时跳过本步。
 
 ```bash
 # bash
