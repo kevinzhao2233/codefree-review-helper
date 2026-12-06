@@ -2,7 +2,7 @@
 name: codefree-review-helper
 description: 仅限 CodeFree 环境使用。把研发云 MR（合并请求）的变更 diff 切成有序的评审卡片组，用 codefree-review-helper CLI 完成 index → split → render → 评论回帖的本地评审全流程。当用户贴出研发云 MR 链接、给出 repoFullName + mergeId、或说"帮我 review/评审这个 MR"时使用。
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # codefree-review-helper：研发云 MR 评审

@@ -6,6 +6,7 @@ out
 dist
 output
 *.tgz
+skills.zip
 
 # code coverage
 coverage
